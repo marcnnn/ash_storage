@@ -7,7 +7,7 @@ defmodule AshStorage.BlobIO.Support do
 
   - resolving the storage service from explicit options or the attachment DSL
   - projecting `BlobContext` into the narrower `Service.Context`
-  - collecting runtime layer configuration
+  - collecting runtime layer configuration from the storage DSL and explicit opts
   - embedding and reading durable layer metadata on blob records
   - normalizing input bytes and adapter upload return values
 
@@ -46,23 +46,23 @@ defmodule AshStorage.BlobIO.Support do
   order in the current runtime configuration. Missing persisted layer ids return
   `{:error, {:missing_blob_io_layer, id}}` so callers can fail explicitly.
   """
-  def layers_for_read(bctx, opts, service_opts, layer_metadata) do
+  def layers_for_read(bctx, opts, layer_metadata) do
     bctx
-    |> layers_for(opts, service_opts)
+    |> layers_for(opts)
     |> Layers.order_by_metadata(layer_metadata)
   end
 
   @doc """
   Collect the configured runtime layer specs for an operation.
 
-  Sources are intentionally additive: layers from the resolved service options,
-  the current attachment service configuration when needed for reads, and
-  per-call `:layers` options.
+  Sources are intentionally additive: resource-level storage DSL layers,
+  attachment-level DSL layers, and explicit per-call `:layers` options. The
+  explicit option is used by raw handoff paths, such as a key-only proxy route,
+  where there is no attachment context to resolve.
   """
-  def layers_for(bctx, opts, service_opts) do
+  def layers_for(bctx, opts) do
     [
-      service_layer_specs(service_opts),
-      context_service_layer_specs(bctx, opts, service_opts),
+      context_layer_specs(bctx),
       Keyword.get(opts, :layers)
     ]
     |> Enum.flat_map(&Layers.normalize/1)
@@ -185,26 +185,12 @@ defmodule AshStorage.BlobIO.Support do
 
   defp expected_md5(_operation), do: nil
 
-  defp service_layer_specs(service_opts) do
-    case Keyword.fetch(service_opts, :layers) do
-      {:ok, layers} -> layers
-      :error -> nil
-    end
+  defp context_layer_specs(%BlobContext{resource: resource, attachment: attachment})
+       when not is_nil(resource) and not is_nil(attachment) do
+    Info.layers_for_attachment(resource, attachment)
   end
 
-  defp context_service_layer_specs(bctx, opts, service_opts) do
-    if Keyword.has_key?(service_opts, :layers) or Keyword.has_key?(opts, :service) do
-      nil
-    else
-      case resolve_service_from_context(bctx) do
-        {:ok, {_service_mod, context_service_opts}} ->
-          Keyword.get(context_service_opts, :layers)
-
-        {:error, _reason} ->
-          nil
-      end
-    end
-  end
+  defp context_layer_specs(_bctx), do: []
 
   defp resolve_service_from_context(%BlobContext{resource: resource, attachment: attachment})
        when not is_nil(resource) and not is_nil(attachment) do

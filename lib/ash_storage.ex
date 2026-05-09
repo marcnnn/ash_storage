@@ -79,7 +79,8 @@ defmodule AshStorage do
     describe: "Declares a single file attachment on this resource.",
     examples: [
       "has_one_attached :avatar",
-      ~s(has_one_attached :cover_image, service: {AshStorage.Service.Disk, root: "priv/storage"})
+      ~s(has_one_attached :cover_image, service: {AshStorage.Service.Disk, root: "priv/storage"}),
+      "has_one_attached :document, layers: [{MyApp.Storage.Encrypt, key: :documents}]"
     ],
     schema: AttachmentDefinition.has_one_schema(),
     target: AttachmentDefinition,
@@ -116,6 +117,12 @@ defmodule AshStorage do
         doc:
           "The default storage service for all attachments on this resource, as a `{module, opts}` tuple. Can be overridden per-attachment or via application config.",
         required: false
+      ],
+      layers: [
+        type: {:list, {:or, [:atom, {:tuple, [:atom, :keyword_list]}]}},
+        doc:
+          "BlobIO layers applied to all attachments on this resource, before attachment-specific layers.",
+        default: []
       ],
       blob_resource: [
         type: :module,

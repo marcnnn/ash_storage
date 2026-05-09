@@ -94,7 +94,7 @@ defmodule AshStorage.BlobIO.Writer do
           opts: opts,
           service_mod: service_mod,
           service_opts: service_opts,
-          layers: Support.layers_for(bctx, opts, service_opts)
+          layers: Support.layers_for(bctx, opts)
         }
         |> Support.put_service_context()
 

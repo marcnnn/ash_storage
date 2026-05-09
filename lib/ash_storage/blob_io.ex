@@ -6,9 +6,10 @@ defmodule AshStorage.BlobIO do
   changing behavior. It is intentionally small: layers, staging, materializers,
   and serving policy can build on this boundary later.
 
-  BlobIO layers may be supplied per call or through service options with
-  `:layers`. Layer modules receive phase-specific operation payloads for the
-  parts of the BlobIO chain they implement.
+  BlobIO layers may be configured on the `storage` DSL, on an attachment, or
+  supplied explicitly per call for raw handoff paths such as `read_key/4`.
+  Layer modules receive phase-specific operation payloads for the parts of the
+  BlobIO chain they implement.
   """
 
   alias AshStorage.BlobIO.BlobContext

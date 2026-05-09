@@ -6,6 +6,18 @@ defmodule AshStorage.Plug.ProxyTest do
   alias AshStorage.Plug.Proxy
   alias AshStorage.Service
 
+  defmodule PrefixReadLayer do
+    @behaviour AshStorage.BlobIO.Layer
+
+    @impl true
+    def layer_id(_opts), do: "proxy-prefix"
+
+    @impl true
+    def read(read, _opts) do
+      {:ok, %{read | data: String.replace_prefix(read.data, "wrapped:", "")}}
+    end
+  end
+
   setup do
     Service.Test.reset!()
     :ok
@@ -45,6 +57,15 @@ defmodule AshStorage.Plug.ProxyTest do
       conn = call("/test/file.txt", service: {Service.Test, [name: table]})
       assert conn.status == 200
       assert conn.resp_body == "configured proxy content"
+    end
+
+    test "passes explicit layers to the key-only BlobIO proxy handoff" do
+      ctx = Service.Context.new([])
+      Service.Test.upload("test/file.txt", "wrapped:proxy content", ctx)
+
+      conn = call("/test/file.txt", layers: [PrefixReadLayer])
+      assert conn.status == 200
+      assert conn.resp_body == "proxy content"
     end
 
     test "sets content-type from key extension" do

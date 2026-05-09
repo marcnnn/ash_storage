@@ -23,7 +23,7 @@ defmodule AshStorage.BlobIO.Layers do
     |> Enum.reduce_while({:ok, context}, fn layer_spec, {:ok, context} ->
       {module, layer_opts} = normalize_spec!(layer_spec)
 
-      if function_exported?(module, phase, 2) do
+      if Code.ensure_loaded?(module) and function_exported?(module, phase, 2) do
         case apply(module, phase, [context, layer_opts]) do
           {:ok, next_context} ->
             if same_context?(context, next_context) do

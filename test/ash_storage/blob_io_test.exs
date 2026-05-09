@@ -5,6 +5,7 @@ defmodule AshStorage.BlobIOTest do
   alias AshStorage.Info
   alias AshStorage.Service
   alias AshStorage.Test.ConfigurablePost
+  alias AshStorage.Test.LayeredPost
   alias AshStorage.Test.Post
 
   defmodule MetadataLayer do
@@ -261,33 +262,43 @@ defmodule AshStorage.BlobIOTest do
     assert_receive {:layer, :read, :a}
   end
 
-  test "layers can be configured through service opts" do
-    {:ok, attachment} = Info.attachment(Post, :cover_image)
-    service_opts = [layers: [{OrderedLayer, name: :x, pid: self()}]]
+  test "layers can be configured on the resource and attachment DSL" do
+    {:ok, attachment} = Info.attachment(LayeredPost, :cover_image)
+
+    assert Info.layers_for_attachment(LayeredPost, attachment) == [
+             {AshStorage.Test.StaticSuffixLayer, suffix: "-resource"},
+             {AshStorage.Test.StaticSuffixLayer, suffix: "-cover"}
+           ]
 
     bctx =
       BlobIO.BlobContext.new(
-        resource: Post,
+        resource: LayeredPost,
         attachment: attachment,
         operation: :attach
       )
 
     assert {:ok, blob} =
-             BlobIO.write("data", bctx,
-               filename: "service-layer.txt",
-               service: {Service.Test, service_opts}
+             BlobIO.write("data", bctx, filename: "dsl-layer.txt")
+
+    assert {:ok, "data-resource-cover"} = Service.Test.download(blob.key, [])
+
+    read_bctx =
+      BlobIO.BlobContext.new(
+        resource: LayeredPost,
+        attachment: attachment,
+        blob: blob,
+        operation: :download
+      )
+
+    assert {:ok, "data"} = BlobIO.read(blob, read_bctx)
+
+    assert {:ok, "data"} =
+             BlobIO.read_key(blob.key, {Service.Test, []}, BlobIO.BlobContext.new(),
+               layers: Info.layers_for_attachment(LayeredPost, attachment)
              )
-
-    assert_receive {:layer, :write, :x}
-    assert {:ok, "datax"} = Service.Test.download(blob.key, Service.Context.new(service_opts))
-
-    read_bctx = BlobIO.BlobContext.new(operation: :serve)
-
-    assert {:ok, "data"} = BlobIO.read_key(blob.key, {Service.Test, service_opts}, read_bctx)
-    assert_receive {:layer, :read, :x}
   end
 
-  test "read layers can be recovered from current resource service config" do
+  test "read layers can be recovered from current resource storage config" do
     previous_config = Application.get_env(:ash_storage, ConfigurablePost, :__missing__)
 
     on_exit(fn ->
@@ -297,10 +308,13 @@ defmodule AshStorage.BlobIOTest do
       end
     end)
 
-    service_opts = [layers: [{OrderedLayer, name: :z, pid: self()}]]
-
     Application.put_env(:ash_storage, ConfigurablePost,
-      storage: [service: {Service.Test, service_opts}]
+      storage: [
+        layers: [{OrderedLayer, name: :z, pid: self()}],
+        has_one_attached: [
+          avatar: [layers: [{OrderedLayer, name: :a, pid: self()}]]
+        ]
+      ]
     )
 
     {:ok, attachment} = Info.attachment(ConfigurablePost, :avatar)
@@ -314,7 +328,8 @@ defmodule AshStorage.BlobIOTest do
 
     assert {:ok, blob} = BlobIO.write("data", bctx, filename: "context-layer.txt")
     assert_receive {:layer, :write, :z}
-    assert {:ok, "dataz"} = Service.Test.download(blob.key, Service.Context.new(service_opts))
+    assert_receive {:layer, :write, :a}
+    assert {:ok, "dataza"} = Service.Test.download(blob.key, [])
 
     read_bctx =
       BlobIO.BlobContext.new(
@@ -325,6 +340,7 @@ defmodule AshStorage.BlobIOTest do
       )
 
     assert {:ok, "data"} = BlobIO.read(blob, read_bctx)
+    assert_receive {:layer, :read, :a}
     assert_receive {:layer, :read, :z}
   end
 

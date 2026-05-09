@@ -23,6 +23,7 @@ defmodule AshStorage.Plug.Proxy do
   ## Options
 
   - `:service` - (required) the `{module, opts}` tuple for the storage service
+  - `:layers` - BlobIO layers to run for this key-only proxy endpoint
   - `:secret` - secret key for verifying signed URLs
   - `:content_type_fallback` - default Content-Type (default: `"application/octet-stream"`)
   """
@@ -38,6 +39,7 @@ defmodule AshStorage.Plug.Proxy do
     %{
       service_mod: service_mod,
       service_opts: service_opts,
+      layers: Keyword.get(opts, :layers, []),
       secret: Keyword.get(opts, :secret),
       content_type_fallback: Keyword.get(opts, :content_type_fallback, "application/octet-stream")
     }
@@ -55,7 +57,9 @@ defmodule AshStorage.Plug.Proxy do
         :ok ->
           bctx = BlobIO.BlobContext.new(operation: :serve)
 
-          case BlobIO.read_key(key, {opts.service_mod, opts.service_opts}, bctx) do
+          case BlobIO.read_key(key, {opts.service_mod, opts.service_opts}, bctx,
+                 layers: opts.layers
+               ) do
             {:ok, data} ->
               content_type = MIME.from_path(key)
 

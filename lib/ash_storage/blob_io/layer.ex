@@ -4,7 +4,8 @@ defmodule AshStorage.BlobIO.Layer do
 
   Layers are part of the logical BlobIO path. They may transform bytes, affect
   serving policy, or reject/adjust direct-upload preparation. A layer may be
-  configured per call or through service options with `:layers`.
+  configured on the storage DSL, on an attachment, or passed explicitly to raw
+  handoff calls with `:layers`.
 
   Durable blob metadata stores layer ids, versions, and non-secret layer
   metadata, not runtime modules or secrets. Runtime configuration maps those

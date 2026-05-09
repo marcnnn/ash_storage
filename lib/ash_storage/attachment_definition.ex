@@ -4,6 +4,7 @@ defmodule AshStorage.AttachmentDefinition do
     :name,
     :type,
     :service,
+    :layers,
     :dependent,
     :sort,
     :__spark_metadata__,
@@ -22,6 +23,11 @@ defmodule AshStorage.AttachmentDefinition do
       doc:
         "The storage service to use for this attachment, as a `{module, opts}` tuple. Configurable via application config.",
       required: false
+    ],
+    layers: [
+      type: {:list, {:or, [:atom, {:tuple, [:atom, :keyword_list]}]}},
+      doc: "BlobIO layers applied to this attachment after any resource-level storage layers.",
+      default: []
     ],
     dependent: [
       type: {:one_of, [:purge, :detach, false]},

@@ -61,7 +61,7 @@ defmodule AshStorage.BlobIO.Reader do
     bctx = BlobContext.put_blob(bctx, blob)
     layer_metadata = Support.layer_metadata_from_blob(blob)
 
-    with {:ok, layers} <- Support.layers_for_read(bctx, opts, service_opts, layer_metadata) do
+    with {:ok, layers} <- Support.layers_for_read(bctx, opts, layer_metadata) do
       operation =
         %Operation{
           bctx: bctx,
@@ -97,7 +97,7 @@ defmodule AshStorage.BlobIO.Reader do
         opts: opts,
         service_mod: service_mod,
         service_opts: service_opts,
-        layers: Support.layers_for(bctx, opts, service_opts)
+        layers: Support.layers_for(bctx, opts)
       }
       |> Support.put_service_context()
 

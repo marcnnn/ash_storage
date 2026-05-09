@@ -58,6 +58,63 @@ defmodule AshStorage.Info do
     end
   end
 
+  @doc """
+  Get the effective BlobIO layers for an attachment.
+
+  Resource-level layers apply first and attachment-level layers apply second.
+  Application configuration can override either level with:
+
+      config :my_app, MyResource,
+        storage: [
+          layers: [...],
+          has_one_attached: [avatar: [layers: [...]]]
+        ]
+  """
+  def layers_for_attachment(resource, attachment) do
+    resource_layers(resource) ++ attachment_layers(resource, attachment)
+  end
+
+  defp resource_layers(resource) do
+    case fetch_storage_config(resource, :layers) do
+      {:ok, layers} ->
+        normalize_layers(layers)
+
+      :error ->
+        resource
+        |> Spark.Dsl.Extension.get_opt([:storage], :layers, [])
+        |> normalize_layers()
+    end
+  end
+
+  defp attachment_layers(resource, attachment) do
+    entity_type =
+      case attachment.type do
+        :one -> :has_one_attached
+        :many -> :has_many_attached
+      end
+
+    case fetch_attachment_config(resource, entity_type, attachment.name, :layers) do
+      {:ok, layers} -> normalize_layers(layers)
+      :error -> normalize_layers(attachment.layers)
+    end
+  end
+
+  defp fetch_storage_config(resource, key) do
+    with otp_app when not is_nil(otp_app) <-
+           Spark.Dsl.Extension.get_persisted(resource, :otp_app),
+         {:ok, config} <- Application.fetch_env(otp_app, resource),
+         {:ok, storage_config} <- Keyword.fetch(config, :storage),
+         {:ok, value} <- Keyword.fetch(storage_config, key) do
+      {:ok, value}
+    else
+      _ -> :error
+    end
+  end
+
+  defp normalize_layers(nil), do: []
+  defp normalize_layers(layers) when is_list(layers), do: layers
+  defp normalize_layers(layer), do: [layer]
+
   defp fetch_attachment_config(resource, entity_type, name, key) do
     with otp_app when not is_nil(otp_app) <-
            Spark.Dsl.Extension.get_persisted(resource, :otp_app),
