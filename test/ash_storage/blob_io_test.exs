@@ -2,6 +2,9 @@ defmodule AshStorage.BlobIOTest do
   use ExUnit.Case, async: false
 
   alias AshStorage.BlobIO
+  alias AshStorage.BlobIO.Encryption, as: BlobEncryption
+  alias AshStorage.BlobIO.Encryption.KeyManagers.Cloak, as: CloakKeyManager
+  alias AshStorage.BlobIO.Layer.Encryption, as: EncryptionLayer
   alias AshStorage.Info
   alias AshStorage.Service
   alias AshStorage.Test.ConfigurablePost
@@ -114,6 +117,99 @@ defmodule AshStorage.BlobIOTest do
 
     @impl true
     def read(_read, _opts), do: {:error, :read_layer_failed}
+  end
+
+  defmodule CloakTestVault do
+    def encrypt(data), do: {:ok, "vault:" <> Base.encode64(data)}
+
+    def decrypt("vault:" <> data), do: Base.decode64(data)
+    def decrypt(_data), do: {:error, :invalid_ciphertext}
+  end
+
+  defmodule TestKeyManager do
+    @behaviour AshStorage.BlobIO.Encryption.KeyManager
+
+    @impl true
+    def wrap_dek(dek, write, opts) do
+      send(opts[:pid], {:key_manager, :wrap_dek, byte_size(dek), write.bctx.operation})
+
+      {:ok,
+       %{
+         "format" => "test",
+         "ciphertext" => Base.encode64("wrapped:" <> dek)
+       }}
+    end
+
+    @impl true
+    def unwrap_dek(
+          %{"format" => "test", "ciphertext" => ciphertext},
+          read,
+          opts
+        ) do
+      send(opts[:pid], {:key_manager, :unwrap_dek, read.bctx.operation})
+
+      with {:ok, "wrapped:" <> dek} <- Base.decode64(ciphertext) do
+        {:ok, dek}
+      end
+    end
+  end
+
+  defmodule PrefixKeyManager do
+    @behaviour AshStorage.BlobIO.Encryption.KeyManager
+
+    @impl true
+    def wrap_dek(dek, write, opts) do
+      prefix = Keyword.fetch!(opts, :prefix)
+      send(opts[:pid], {:prefix_key_manager, :wrap_dek, prefix, write.bctx.operation})
+
+      {:ok,
+       %{
+         "format" => "prefix",
+         "prefix" => prefix,
+         "ciphertext" => Base.encode64(prefix <> ":" <> dek)
+       }}
+    end
+
+    @impl true
+    def unwrap_dek(%{"format" => "prefix", "ciphertext" => ciphertext}, read, opts) do
+      send(opts[:pid], {:prefix_key_manager, :unwrap_dek, read.bctx.operation})
+
+      with {:ok, decoded} <- Base.decode64(ciphertext),
+           [_prefix, dek] <- :binary.split(decoded, ":") do
+        {:ok, dek}
+      end
+    end
+  end
+
+  defmodule OptimizedRewrapKeyManager do
+    @behaviour AshStorage.BlobIO.Encryption.KeyManager
+
+    @impl true
+    def wrap_dek(dek, write, opts) do
+      policy = Keyword.fetch!(opts, :policy)
+      send(opts[:pid], {:optimized_key_manager, :wrap_dek, policy, write.bctx.operation})
+
+      {:ok,
+       %{
+         "format" => "optimized",
+         "policy" => policy,
+         "ciphertext" => Base.encode64(dek)
+       }}
+    end
+
+    @impl true
+    def unwrap_dek(%{"format" => "optimized", "ciphertext" => ciphertext}, read, opts) do
+      send(opts[:pid], {:optimized_key_manager, :unwrap_dek, read.bctx.operation})
+      Base.decode64(ciphertext)
+    end
+
+    @impl true
+    def rewrap_dek(%{"format" => "optimized"} = wrapped_dek, operation, opts) do
+      policy = Keyword.fetch!(opts, :policy)
+      send(opts[:pid], {:optimized_key_manager, :rewrap_dek, policy, operation.bctx.operation})
+
+      {:ok, Map.put(wrapped_dek, "policy", policy)}
+    end
   end
 
   setup do
@@ -347,6 +443,313 @@ defmodule AshStorage.BlobIOTest do
     assert {:ok, "data"} = BlobIO.read(blob, read_bctx)
     assert_receive {:layer, :read, :a}
     assert_receive {:layer, :read, :z}
+  end
+
+  test "encryption layer envelope-encrypts writes and decrypts reads with Cloak key manager" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    layers = [
+      {EncryptionLayer,
+       key_manager: {CloakKeyManager, vault: CloakTestVault}, layer_id: "test-vault"}
+    ]
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:ok, blob} =
+             BlobIO.write("secret data", bctx,
+               filename: "encrypted.txt",
+               layers: layers
+             )
+
+    assert [
+             %{
+               "layer_id" => "test-vault",
+               "version" => 1,
+               "metadata" => metadata
+             }
+           ] = layer_metadata(blob.metadata)
+
+    assert {:ok, stored_data} = Service.Test.download(blob.key, Service.Context.new([]))
+    assert stored_data != "secret data"
+
+    assert metadata["format"] == "aes-256-gcm"
+    assert {:ok, iv} = Base.decode64(metadata["iv"])
+    assert {:ok, tag} = Base.decode64(metadata["tag"])
+    assert %{"format" => "cloak", "ciphertext" => wrapped_dek} = metadata["wrapped_dek"]
+    assert {:ok, wrapped_dek} = Base.decode64(wrapped_dek)
+    assert byte_size(iv) == 12
+    assert byte_size(tag) == 16
+    assert String.starts_with?(wrapped_dek, "vault:")
+
+    read_bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        blob: blob,
+        operation: :download
+      )
+
+    assert {:ok, "secret data"} = BlobIO.read(blob, read_bctx, layers: layers)
+  end
+
+  test "encryption layer delegates key management to configured key manager" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    layers = [
+      {EncryptionLayer, key_manager: {TestKeyManager, pid: self()}, layer_id: "test-manager"}
+    ]
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:ok, blob} =
+             BlobIO.write("generic key management", bctx,
+               filename: "generic-encrypted.txt",
+               layers: layers
+             )
+
+    assert_receive {:key_manager, :wrap_dek, 32, :attach}
+
+    assert [
+             %{
+               "layer_id" => "test-manager",
+               "metadata" => %{
+                 "format" => "aes-256-gcm",
+                 "wrapped_dek" => %{"format" => "test"}
+               }
+             }
+           ] = layer_metadata(blob.metadata)
+
+    read_bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        blob: blob,
+        operation: :download
+      )
+
+    assert {:ok, "generic key management"} = BlobIO.read(blob, read_bctx, layers: layers)
+    assert_receive {:key_manager, :unwrap_dek, :download}
+  end
+
+  test "encryption rewrap updates wrapped DEK metadata without rewriting bytes" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    old_layers = [
+      {EncryptionLayer,
+       key_manager: {PrefixKeyManager, pid: self(), prefix: "old"}, layer_id: "rewrap"}
+    ]
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:ok, blob} =
+             BlobIO.write("rewrap me", bctx,
+               filename: "rewrap.txt",
+               layers: old_layers
+             )
+
+    assert_receive {:prefix_key_manager, :wrap_dek, "old", :attach}
+    assert {:ok, stored_before} = Service.Test.download(blob.key, Service.Context.new([]))
+
+    new_layers = [
+      {EncryptionLayer,
+       key_manager: {PrefixKeyManager, pid: self(), prefix: "new"}, layer_id: "rewrap"}
+    ]
+
+    rewrap_bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        blob: blob,
+        operation: :rewrap
+      )
+
+    assert {:ok, updated_blob} = BlobEncryption.rewrap(blob, rewrap_bctx, layers: new_layers)
+
+    assert_receive {:prefix_key_manager, :unwrap_dek, :rewrap}
+    assert_receive {:prefix_key_manager, :wrap_dek, "new", :rewrap}
+    assert {:ok, ^stored_before} = Service.Test.download(blob.key, Service.Context.new([]))
+
+    assert [
+             %{
+               "layer_id" => "rewrap",
+               "metadata" => %{
+                 "wrapped_dek" => %{"format" => "prefix", "prefix" => "new"}
+               }
+             }
+           ] = layer_metadata(updated_blob.metadata)
+
+    read_bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        blob: updated_blob,
+        operation: :download
+      )
+
+    assert {:ok, "rewrap me"} = BlobIO.read(updated_blob, read_bctx, layers: new_layers)
+  end
+
+  test "encryption rewrap uses key manager optimized rewrap callback when available" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    old_layers = [
+      {EncryptionLayer,
+       key_manager: {OptimizedRewrapKeyManager, pid: self(), policy: "old"},
+       layer_id: "optimized-rewrap"}
+    ]
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:ok, blob} =
+             BlobIO.write("optimized rewrap", bctx,
+               filename: "optimized-rewrap.txt",
+               layers: old_layers
+             )
+
+    assert_receive {:optimized_key_manager, :wrap_dek, "old", :attach}
+
+    new_layers = [
+      {EncryptionLayer,
+       key_manager: {OptimizedRewrapKeyManager, pid: self(), policy: "new"},
+       layer_id: "optimized-rewrap"}
+    ]
+
+    rewrap_bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        blob: blob,
+        operation: :rewrap
+      )
+
+    assert {:ok, updated_blob} = BlobEncryption.rewrap(blob, rewrap_bctx, layers: new_layers)
+
+    assert_receive {:optimized_key_manager, :rewrap_dek, "new", :rewrap}
+    refute_received {:optimized_key_manager, :unwrap_dek, _operation}
+
+    assert [
+             %{
+               "layer_id" => "optimized-rewrap",
+               "metadata" => %{
+                 "wrapped_dek" => %{"format" => "optimized", "policy" => "new"}
+               }
+             }
+           ] = layer_metadata(updated_blob.metadata)
+  end
+
+  test "encryption layer rejects key reads without blob metadata" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    layers = [
+      {EncryptionLayer,
+       key_manager: {CloakKeyManager, vault: CloakTestVault}, layer_id: "test-vault"}
+    ]
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:ok, blob} =
+             BlobIO.write("proxied secret", bctx,
+               filename: "proxied-encrypted.txt",
+               layers: layers
+             )
+
+    read_bctx = BlobIO.BlobContext.new(operation: :serve)
+
+    assert {:error, {:missing_encryption_layer_metadata, "test-vault"}} =
+             BlobIO.read_key(blob.key, {Service.Test, []}, read_bctx, layers: layers)
+  end
+
+  test "encryption layer serves through proxy URLs" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    layers = [
+      {EncryptionLayer,
+       key_manager: {CloakKeyManager, vault: CloakTestVault}, layer_id: "test-vault"}
+    ]
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:ok, blob} =
+             BlobIO.write("secret data", bctx,
+               filename: "encrypted-photo.jpg",
+               layers: layers
+             )
+
+    serve_bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        blob: blob,
+        operation: :serve
+      )
+
+    assert BlobIO.url(blob, serve_bctx, layers: layers) == nil
+
+    proxy_layers = [
+      {EncryptionLayer,
+       key_manager: {CloakKeyManager, vault: CloakTestVault},
+       layer_id: "test-vault",
+       proxy_base_url: "/encrypted/storage"}
+    ]
+
+    expected_url = "/encrypted/storage/#{blob.key}"
+
+    assert {:proxy_url, ^expected_url} =
+             BlobIO.serving_strategy(blob, serve_bctx, layers: proxy_layers)
+
+    assert BlobIO.url(blob, serve_bctx, layers: proxy_layers) == expected_url
+  end
+
+  test "encryption layer rejects direct upload preparation" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    layers = [
+      {EncryptionLayer,
+       key_manager: {CloakKeyManager, vault: CloakTestVault}, layer_id: "test-vault"}
+    ]
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :direct_upload
+      )
+
+    assert {:error, :encryption_layer_does_not_support_direct_upload} =
+             BlobIO.prepare_direct_upload(bctx,
+               filename: "encrypted-direct.jpg",
+               layers: layers
+             )
   end
 
   test "read returns an error when persisted layer metadata cannot be matched" do

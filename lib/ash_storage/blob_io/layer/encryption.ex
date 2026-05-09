@@ -1,0 +1,276 @@
+defmodule AshStorage.BlobIO.Layer.Encryption do
+  @moduledoc """
+  BlobIO layer for envelope-encrypting stored bytes.
+
+  This layer owns the blob encryption mechanics: it generates a random data
+  encryption key (DEK), encrypts logical bytes with AES-256-GCM before upload,
+  persists AEAD metadata on the blob, and decrypts raw service bytes back into
+  logical bytes after download.
+
+  Key management is delegated to a configured key manager. The key manager wraps
+  the generated DEK into durable metadata on write and unwraps that metadata on
+  read. This lets applications share the same BlobIO encryption mechanics while
+  choosing different key-management policies.
+
+      storage do
+        service {AshStorage.Service.S3, bucket: "private-blobs"}
+
+        layers [
+          {AshStorage.BlobIO.Layer.Encryption,
+           layer_id: "primary-blob-vault",
+           key_manager: {AshStorage.BlobIO.Encryption.KeyManagers.Cloak,
+                         vault: MyApp.Vault},
+           proxy_base_url: "/storage"}
+        ]
+      end
+
+  A stable `:layer_id` is recommended. Blob records persist layer ids and
+  metadata, not key-manager modules, vault modules, plaintext keys, or raw
+  secrets. Keeping the id stable lets you rename modules or rotate runtime
+  configuration without making existing blobs unreadable.
+
+  Because reads need the wrapped DEK from blob metadata, key-only reads through
+  `AshStorage.BlobIO.read_key/4` cannot decrypt this layer unless a future
+  caller supplies persisted layer metadata. Use `AshStorage.BlobIO.read/3`, or
+  point `:proxy_base_url` at an application route that resolves the blob and
+  reads through BlobIO.
+
+  Direct uploads are not supported by this layer because server-side encryption
+  requires the server to see the bytes before they reach storage.
+
+  See the `BlobIO Encryption` guide for key-manager examples and
+  application-driven DEK rewraps.
+  """
+
+  @behaviour AshStorage.BlobIO.Layer
+
+  alias AshStorage.BlobIO.DirectUploads
+  alias AshStorage.BlobIO.Encryption.RewrapOperation
+  alias AshStorage.BlobIO.Layer
+  alias AshStorage.BlobIO.Reader
+  alias AshStorage.BlobIO.Serving
+  alias AshStorage.BlobIO.Writer
+
+  @algorithm "aes-256-gcm"
+  @dek_bytes 32
+  @iv_bytes 12
+  @aad <<>>
+
+  @serving_opts [:proxy_base_url, :proxy_secret, :secret, :expires_in, :disposition, :filename]
+
+  @impl true
+  def layer_id(opts) do
+    opts
+    |> Keyword.get(:layer_id, "encryption")
+    |> to_string()
+  end
+
+  @impl true
+  def write(%Writer.Operation{} = write, opts) do
+    dek = :crypto.strong_rand_bytes(@dek_bytes)
+    iv = :crypto.strong_rand_bytes(@iv_bytes)
+    {encrypted_data, tag} = encrypt_data(write.data, dek, iv)
+
+    with {:ok, key_manager, key_manager_opts} <- fetch_key_manager(opts),
+         {:ok, wrapped_dek} <- wrap_dek(key_manager, dek, write, key_manager_opts) do
+      {:ok,
+       write
+       |> Layer.put_metadata(layer_id(opts), metadata(opts, iv, tag, wrapped_dek))
+       |> Map.put(:data, encrypted_data)}
+    end
+  end
+
+  @impl true
+  def read(%Reader.Operation{} = read, opts) do
+    with {:ok, metadata} <- fetch_layer_metadata(read, opts),
+         {:ok, iv} <- decode_metadata(metadata, "iv"),
+         {:ok, tag} <- decode_metadata(metadata, "tag"),
+         {:ok, wrapped_dek} <- fetch_wrapped_dek(metadata),
+         {:ok, key_manager, key_manager_opts} <- fetch_key_manager(opts),
+         {:ok, dek} <- unwrap_dek(key_manager, wrapped_dek, read, key_manager_opts),
+         {:ok, decrypted_data} <- decrypt_data(read.data, dek, iv, tag) do
+      {:ok, %{read | data: decrypted_data}}
+    end
+  end
+
+  @impl true
+  def serving(%Serving.Operation{} = serving, opts) do
+    serving_opts =
+      opts
+      |> Keyword.take(@serving_opts)
+      |> Keyword.merge(serving.opts)
+
+    case Keyword.fetch(serving_opts, :proxy_base_url) do
+      {:ok, base_url} when is_binary(base_url) ->
+        {:ok, %{serving | opts: Keyword.put(serving_opts, :serve, :proxy), strategy: nil}}
+
+      _missing_or_invalid ->
+        {:ok, %{serving | strategy: :not_servable}}
+    end
+  end
+
+  @impl true
+  def direct_upload(%DirectUploads.Operation{}, _opts) do
+    {:error, :encryption_layer_does_not_support_direct_upload}
+  end
+
+  @doc false
+  def rewrap(%RewrapOperation{} = operation, opts) do
+    with {:ok, wrapped_dek} <- fetch_wrapped_dek(operation.metadata),
+         {:ok, key_manager, key_manager_opts} <- fetch_key_manager(opts),
+         {:ok, wrapped_dek} <- rewrap_dek(key_manager, wrapped_dek, operation, key_manager_opts) do
+      {:ok, %{operation | metadata: Map.put(operation.metadata, "wrapped_dek", wrapped_dek)}}
+    end
+  end
+
+  defp encrypt_data(data, dek, iv) do
+    :crypto.crypto_one_time_aead(:aes_256_gcm, dek, iv, data, @aad, true)
+  end
+
+  defp decrypt_data(data, dek, iv, tag) do
+    case :crypto.crypto_one_time_aead(:aes_256_gcm, dek, iv, data, @aad, tag, false) do
+      decrypted_data when is_binary(decrypted_data) -> {:ok, decrypted_data}
+      :error -> {:error, :encryption_layer_decryption_failed}
+    end
+  end
+
+  defp metadata(opts, iv, tag, wrapped_dek) do
+    opts
+    |> Keyword.get(:metadata, %{})
+    |> ensure_metadata_map()
+    |> Map.merge(%{
+      "format" => @algorithm,
+      "iv" => Base.encode64(iv),
+      "tag" => Base.encode64(tag),
+      "wrapped_dek" => wrapped_dek
+    })
+  end
+
+  defp fetch_layer_metadata(%Reader.Operation{} = read, opts) do
+    case Layer.metadata(read, layer_id(opts)) do
+      [%{"metadata" => metadata} | _] when is_map(metadata) ->
+        {:ok, metadata}
+
+      [%{metadata: metadata} | _] when is_map(metadata) ->
+        {:ok, metadata}
+
+      [] ->
+        {:error, {:missing_encryption_layer_metadata, layer_id(opts)}}
+    end
+  end
+
+  defp decode_metadata(metadata, key) do
+    case Map.fetch(metadata, key) do
+      {:ok, value} when is_binary(value) ->
+        decode_base64(value, key)
+
+      _missing_or_invalid ->
+        {:error, {:invalid_encryption_layer_metadata, key}}
+    end
+  end
+
+  defp fetch_wrapped_dek(metadata) do
+    case Map.fetch(metadata, "wrapped_dek") do
+      {:ok, wrapped_dek} when is_map(wrapped_dek) ->
+        {:ok, wrapped_dek}
+
+      _missing_or_invalid ->
+        {:error, {:invalid_encryption_layer_metadata, "wrapped_dek"}}
+    end
+  end
+
+  defp decode_base64(value, key) do
+    case Base.decode64(value) do
+      {:ok, decoded} -> {:ok, decoded}
+      :error -> {:error, {:invalid_encryption_layer_metadata, key}}
+    end
+  end
+
+  defp fetch_key_manager(opts) do
+    case Keyword.fetch(opts, :key_manager) do
+      {:ok, {module, key_manager_opts}} when is_atom(module) and is_list(key_manager_opts) ->
+        {:ok, module, Keyword.merge(opts, key_manager_opts)}
+
+      {:ok, module} when is_atom(module) ->
+        {:ok, module, opts}
+
+      {:ok, other} ->
+        {:error, {:invalid_encryption_key_manager, other}}
+
+      :error ->
+        {:error, :encryption_key_manager_required}
+    end
+  end
+
+  defp wrap_dek(key_manager, dek, %Writer.Operation{} = write, opts) do
+    if Code.ensure_loaded?(key_manager) and function_exported?(key_manager, :wrap_dek, 3) do
+      normalize_wrapped_dek(key_manager.wrap_dek(dek, write, opts), key_manager)
+    else
+      {:error, {:invalid_encryption_key_manager, key_manager, :wrap_dek}}
+    end
+  rescue
+    exception -> {:error, {:encryption_key_manager_exception, key_manager, :wrap_dek, exception}}
+  end
+
+  defp unwrap_dek(key_manager, wrapped_dek, %Reader.Operation{} = read, opts) do
+    if Code.ensure_loaded?(key_manager) and function_exported?(key_manager, :unwrap_dek, 3) do
+      normalize_unwrapped_dek(key_manager.unwrap_dek(wrapped_dek, read, opts), key_manager)
+    else
+      {:error, {:invalid_encryption_key_manager, key_manager, :unwrap_dek}}
+    end
+  rescue
+    exception ->
+      {:error, {:encryption_key_manager_exception, key_manager, :unwrap_dek, exception}}
+  end
+
+  defp rewrap_dek(key_manager, wrapped_dek, %RewrapOperation{} = operation, opts) do
+    if Code.ensure_loaded?(key_manager) and function_exported?(key_manager, :rewrap_dek, 3) do
+      normalize_wrapped_dek(key_manager.rewrap_dek(wrapped_dek, operation, opts), key_manager)
+    else
+      fallback_rewrap_dek(key_manager, wrapped_dek, operation, opts)
+    end
+  rescue
+    exception ->
+      {:error, {:encryption_key_manager_exception, key_manager, :rewrap_dek, exception}}
+  end
+
+  defp fallback_rewrap_dek(key_manager, wrapped_dek, %RewrapOperation{} = operation, opts) do
+    read = %Reader.Operation{
+      bctx: operation.bctx,
+      blob: operation.blob,
+      layer_metadata: operation.layer_metadata,
+      opts: operation.opts
+    }
+
+    write = %Writer.Operation{
+      bctx: operation.bctx,
+      blob: operation.blob,
+      layer_metadata: operation.layer_metadata,
+      opts: operation.opts
+    }
+
+    with {:ok, dek} <- unwrap_dek(key_manager, wrapped_dek, read, opts) do
+      wrap_dek(key_manager, dek, write, opts)
+    end
+  end
+
+  defp normalize_wrapped_dek({:ok, wrapped_dek}, _key_manager) when is_map(wrapped_dek) do
+    {:ok, wrapped_dek}
+  end
+
+  defp normalize_wrapped_dek({:error, _reason} = error, _key_manager), do: error
+
+  defp normalize_wrapped_dek(other, key_manager) do
+    {:error, {:invalid_encryption_key_manager_return, key_manager, :wrap_dek, other}}
+  end
+
+  defp normalize_unwrapped_dek({:ok, dek}, _key_manager) when is_binary(dek), do: {:ok, dek}
+  defp normalize_unwrapped_dek({:error, _reason} = error, _key_manager), do: error
+
+  defp normalize_unwrapped_dek(other, key_manager) do
+    {:error, {:invalid_encryption_key_manager_return, key_manager, :unwrap_dek, other}}
+  end
+
+  defp ensure_metadata_map(metadata) when is_map(metadata), do: metadata
+  defp ensure_metadata_map(_metadata), do: %{}
+end

@@ -63,6 +63,10 @@ defmodule AshStorage.MixProject do
         {"README.md", title: "Home"},
         "documentation/topics/analyzers.md",
         "documentation/topics/variants.md",
+        "documentation/topics/blob-io.md",
+        "documentation/topics/blob-io-layers.md",
+        "documentation/topics/blob-io-encryption.md",
+        "documentation/topics/blob-io-materialization.md",
         "documentation/topics/file-arguments.md",
         "documentation/topics/direct-uploads.md",
         "documentation/topics/checksum-verification.md",
@@ -89,7 +93,17 @@ defmodule AshStorage.MixProject do
         ],
         Behaviours: [
           AshStorage.Analyzer,
-          AshStorage.Variant
+          AshStorage.Variant,
+          AshStorage.BlobIO.Encryption.KeyManager
+        ],
+        BlobIO: [
+          AshStorage.BlobIO,
+          AshStorage.BlobIO.BlobContext,
+          AshStorage.BlobIO.Layer,
+          AshStorage.BlobIO.Layer.Encryption,
+          AshStorage.BlobIO.Encryption,
+          AshStorage.BlobIO.Encryption.RewrapOperation,
+          AshStorage.BlobIO.Encryption.KeyManagers.Cloak
         ],
         Changes: [
           AshStorage.Changes.HandleFileArgument,
@@ -155,6 +169,7 @@ defmodule AshStorage.MixProject do
       {:req, "~> 0.5", optional: true},
       {:req_s3, "~> 0.2", optional: true},
       {:ash_oban, "~> 0.7", optional: true},
+      {:cloak, "~> 1.1", optional: true},
       {:ash_postgres, "~> 2.0", only: [:dev, :test]},
       # dev/test dependencies
       {:phoenix, "~> 1.7", only: :dev},

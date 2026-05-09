@@ -7,9 +7,14 @@ defmodule AshStorage.BlobIO.Layer do
   configured on the storage DSL, on an attachment, or passed explicitly to raw
   handoff calls with `:layers`.
 
-  Durable blob metadata stores layer ids, versions, and non-secret layer
-  metadata, not runtime modules or secrets. Runtime configuration maps those
-  persisted ids back to layer modules.
+  Durable blob metadata stores layer ids, versions, and layer metadata.
+  Encrypted key material can be layer metadata, but runtime modules, key-manager
+  modules, vault modules, plaintext keys, and raw secrets belong in runtime
+  configuration. Runtime configuration maps persisted ids back to layer modules.
+
+  The generic layer model is documented in the `BlobIO Layers` guide. The
+  bundled encryption layer and key-manager behavior are documented separately
+  in the `BlobIO Encryption` guide.
   """
 
   alias AshStorage.BlobIO.DirectUploads
