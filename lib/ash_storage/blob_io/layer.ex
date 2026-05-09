@@ -1,0 +1,83 @@
+defmodule AshStorage.BlobIO.Layer do
+  @moduledoc """
+  Behaviour for modules that participate in the BlobIO layer chain.
+
+  Layers are part of the logical BlobIO path. They may transform bytes, affect
+  serving policy, or reject/adjust direct-upload preparation. A layer may be
+  configured per call or through service options with `:layers`.
+
+  Durable blob metadata stores layer ids, versions, and non-secret layer
+  metadata, not runtime modules or secrets. Runtime configuration maps those
+  persisted ids back to layer modules.
+  """
+
+  alias AshStorage.BlobIO.DirectUploads
+  alias AshStorage.BlobIO.Reader
+  alias AshStorage.BlobIO.Serving
+  alias AshStorage.BlobIO.Writer
+
+  @type spec :: module() | {module(), keyword()}
+  @type result(struct) :: {:ok, struct} | {:error, term()}
+
+  @doc """
+  Return the durable id for this configured layer.
+
+  The id is persisted on blobs and used to match future reads to the runtime
+  layer module/options that know how to interpret that metadata.
+  """
+  @callback layer_id(keyword()) :: String.t()
+
+  @doc "Transform logical write bytes or metadata before service upload."
+  @callback write(Writer.Operation.t(), keyword()) :: result(Writer.Operation.t())
+
+  @doc "Transform raw stored bytes back into logical bytes after service download."
+  @callback read(Reader.Operation.t(), keyword()) :: result(Reader.Operation.t())
+
+  @doc "Adjust or select the serving strategy for URL generation."
+  @callback serving(Serving.Operation.t(), keyword()) :: result(Serving.Operation.t())
+
+  @doc "Adjust pending blob attributes or service options before direct upload."
+  @callback direct_upload(DirectUploads.Operation.t(), keyword()) ::
+              result(DirectUploads.Operation.t())
+
+  @optional_callbacks write: 2, read: 2, serving: 2, direct_upload: 2
+
+  @doc "Return the durable layer id for a configured layer spec."
+  def layer_id(module) when is_atom(module), do: layer_id({module, []})
+
+  def layer_id({module, opts}) when is_atom(module) and is_list(opts) do
+    module.layer_id(opts)
+  end
+
+  @doc "Append durable layer metadata while preparing a blob write."
+  def put_metadata(context, layer_id, metadata, opts \\ [])
+
+  def put_metadata(%Writer.Operation{} = write, layer_id, metadata, opts) when is_map(metadata) do
+    put_layer_metadata(write, layer_id, metadata, opts)
+  end
+
+  def put_metadata(%DirectUploads.Operation{} = direct_upload, layer_id, metadata, opts)
+      when is_map(metadata) do
+    put_layer_metadata(direct_upload, layer_id, metadata, opts)
+  end
+
+  defp put_layer_metadata(context, layer_id, metadata, opts) do
+    entry = %{
+      "layer_id" => to_string(layer_id),
+      "version" => Keyword.get(opts, :version, 1),
+      "metadata" => metadata
+    }
+
+    %{context | layer_metadata: context.layer_metadata ++ [entry]}
+  end
+
+  @doc "Fetch persisted metadata entries for a layer id."
+  def metadata(%{layer_metadata: entries}, layer_id) do
+    layer_id = to_string(layer_id)
+
+    Enum.filter(entries || [], fn
+      %{"layer_id" => ^layer_id} -> true
+      _entry -> false
+    end)
+  end
+end

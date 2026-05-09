@@ -4,11 +4,119 @@ defmodule AshStorage.BlobIOTest do
   alias AshStorage.BlobIO
   alias AshStorage.Info
   alias AshStorage.Service
+  alias AshStorage.Test.ConfigurablePost
   alias AshStorage.Test.Post
+
+  defmodule MetadataLayer do
+    @behaviour AshStorage.BlobIO.Layer
+
+    @impl true
+    def layer_id(_opts), do: "metadata-layer"
+
+    @impl true
+    def write(write, opts) do
+      send(opts[:pid], {:layer, :write, write.data, write.bctx.operation})
+
+      {:ok,
+       write
+       |> AshStorage.BlobIO.Layer.put_metadata(layer_id(opts), %{"format" => "wrapped-prefix"})
+       |> Map.put(:data, "wrapped:#{write.data}")}
+    end
+
+    @impl true
+    def read(read, opts) do
+      send(opts[:pid], {:layer, :read, read.data, read.layer_metadata})
+
+      if AshStorage.BlobIO.Layer.metadata(read, layer_id(opts)) != [] do
+        {:ok, %{read | data: String.replace_prefix(read.data, "wrapped:", "")}}
+      else
+        {:ok, read}
+      end
+    end
+  end
+
+  defmodule OrderedLayer do
+    @behaviour AshStorage.BlobIO.Layer
+
+    @impl true
+    def layer_id(opts), do: "ordered-#{opts[:name]}"
+
+    @impl true
+    def write(write, opts) do
+      name = opts[:name]
+      send(opts[:pid], {:layer, :write, name})
+
+      {:ok,
+       write
+       |> AshStorage.BlobIO.Layer.put_metadata(layer_id(opts), %{"suffix" => to_string(name)})
+       |> Map.put(:data, write.data <> to_string(name))}
+    end
+
+    @impl true
+    def read(read, opts) do
+      name = opts[:name]
+      send(opts[:pid], {:layer, :read, name})
+
+      {:ok, %{read | data: String.replace_suffix(read.data, to_string(name), "")}}
+    end
+  end
+
+  defmodule ServingLayer do
+    @behaviour AshStorage.BlobIO.Layer
+
+    @impl true
+    def layer_id(_opts), do: "serving-layer"
+
+    @impl true
+    def serving(serving, opts) do
+      send(opts[:pid], {:layer, :serving, serving.key})
+
+      {:ok,
+       %{
+         serving
+         | opts:
+             Keyword.merge(serving.opts,
+               serve: :proxy,
+               proxy_base_url: opts[:proxy_base_url]
+             )
+       }}
+    end
+  end
+
+  defmodule DirectUploadLayer do
+    @behaviour AshStorage.BlobIO.Layer
+
+    @impl true
+    def layer_id(_opts), do: "direct-upload-layer"
+
+    @impl true
+    def direct_upload(direct_upload, opts) do
+      send(opts[:pid], {:layer, :direct_upload, direct_upload.filename})
+
+      {:ok,
+       direct_upload
+       |> AshStorage.BlobIO.Layer.put_metadata(layer_id(opts), %{"policy" => "adjust-filename"})
+       |> Map.put(:filename, "layered-#{direct_upload.filename}")}
+    end
+  end
+
+  defmodule FailingReadLayer do
+    @behaviour AshStorage.BlobIO.Layer
+
+    @impl true
+    def layer_id(_opts), do: "failing-read-layer"
+
+    @impl true
+    def read(_read, _opts), do: {:error, :read_layer_failed}
+  end
 
   setup do
     Service.Test.reset!()
     :ok
+  end
+
+  defp layer_metadata(metadata) do
+    get_in(metadata, ["ash_storage", "blob_io", "layers"])
   end
 
   test "context projects to service context" do
@@ -60,6 +168,214 @@ defmodule AshStorage.BlobIOTest do
     read_bctx = BlobIO.BlobContext.new(blob: blob, operation: :download)
 
     assert {:ok, "hello world"} = BlobIO.read(blob, read_bctx)
+  end
+
+  test "layers can wrap stored bytes and use metadata to unwrap reads" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+    layers = [{MetadataLayer, pid: self()}]
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:ok, blob} =
+             BlobIO.write("logical", bctx,
+               filename: "wrapped.txt",
+               metadata: %{"source" => "test"},
+               layers: layers
+             )
+
+    assert_receive {:layer, :write, "logical", :attach}
+
+    assert blob.metadata["source"] == "test"
+
+    assert layer_metadata(blob.metadata) == [
+             %{
+               "layer_id" => "metadata-layer",
+               "version" => 1,
+               "metadata" => %{"format" => "wrapped-prefix"}
+             }
+           ]
+
+    assert {:ok, "wrapped:logical"} =
+             Service.Test.download(blob.key, Service.Context.new([]))
+
+    read_bctx = BlobIO.BlobContext.new(blob: blob, operation: :download)
+
+    assert {:ok, "logical"} = BlobIO.read(blob, read_bctx, layers: layers)
+
+    assert_receive {:layer, :read, "wrapped:logical",
+                    [
+                      %{
+                        "layer_id" => "metadata-layer",
+                        "version" => 1,
+                        "metadata" => %{"format" => "wrapped-prefix"}
+                      }
+                    ]}
+  end
+
+  test "read layers run in reverse order to unwind write layers" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    layers = [
+      {OrderedLayer, name: :a, pid: self()},
+      {OrderedLayer, name: :b, pid: self()}
+    ]
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:ok, blob} = BlobIO.write("data", bctx, filename: "ordered.txt", layers: layers)
+
+    assert_receive {:layer, :write, :a}
+    assert_receive {:layer, :write, :b}
+
+    assert {:ok, "dataab"} = Service.Test.download(blob.key, Service.Context.new([]))
+
+    read_bctx = BlobIO.BlobContext.new(blob: blob, operation: :download)
+    read_layers = Enum.reverse(layers)
+
+    assert layer_metadata(blob.metadata) == [
+             %{
+               "layer_id" => "ordered-a",
+               "version" => 1,
+               "metadata" => %{"suffix" => "a"}
+             },
+             %{
+               "layer_id" => "ordered-b",
+               "version" => 1,
+               "metadata" => %{"suffix" => "b"}
+             }
+           ]
+
+    assert {:ok, "data"} = BlobIO.read(blob, read_bctx, layers: read_layers)
+
+    assert_receive {:layer, :read, :b}
+    assert_receive {:layer, :read, :a}
+  end
+
+  test "layers can be configured through service opts" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+    service_opts = [layers: [{OrderedLayer, name: :x, pid: self()}]]
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:ok, blob} =
+             BlobIO.write("data", bctx,
+               filename: "service-layer.txt",
+               service: {Service.Test, service_opts}
+             )
+
+    assert_receive {:layer, :write, :x}
+    assert {:ok, "datax"} = Service.Test.download(blob.key, Service.Context.new(service_opts))
+
+    read_bctx = BlobIO.BlobContext.new(operation: :serve)
+
+    assert {:ok, "data"} = BlobIO.read_key(blob.key, {Service.Test, service_opts}, read_bctx)
+    assert_receive {:layer, :read, :x}
+  end
+
+  test "read layers can be recovered from current resource service config" do
+    previous_config = Application.get_env(:ash_storage, ConfigurablePost, :__missing__)
+
+    on_exit(fn ->
+      case previous_config do
+        :__missing__ -> Application.delete_env(:ash_storage, ConfigurablePost)
+        config -> Application.put_env(:ash_storage, ConfigurablePost, config)
+      end
+    end)
+
+    service_opts = [layers: [{OrderedLayer, name: :z, pid: self()}]]
+
+    Application.put_env(:ash_storage, ConfigurablePost,
+      storage: [service: {Service.Test, service_opts}]
+    )
+
+    {:ok, attachment} = Info.attachment(ConfigurablePost, :avatar)
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: ConfigurablePost,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:ok, blob} = BlobIO.write("data", bctx, filename: "context-layer.txt")
+    assert_receive {:layer, :write, :z}
+    assert {:ok, "dataz"} = Service.Test.download(blob.key, Service.Context.new(service_opts))
+
+    read_bctx =
+      BlobIO.BlobContext.new(
+        resource: ConfigurablePost,
+        attachment: attachment,
+        blob: blob,
+        operation: :download
+      )
+
+    assert {:ok, "data"} = BlobIO.read(blob, read_bctx)
+    assert_receive {:layer, :read, :z}
+  end
+
+  test "read returns an error when persisted layer metadata cannot be matched" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+    layers = [{OrderedLayer, name: :missing, pid: self()}]
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:ok, blob} = BlobIO.write("data", bctx, filename: "missing-layer.txt", layers: layers)
+    assert_receive {:layer, :write, :missing}
+
+    read_bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        blob: blob,
+        operation: :download
+      )
+
+    assert {:error, {:missing_blob_io_layer, "ordered-missing"}} =
+             BlobIO.read(blob, read_bctx)
+  end
+
+  test "read returns layer callback errors unchanged" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:ok, blob} = BlobIO.write("data", bctx, filename: "failing-read-layer.txt")
+
+    read_bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        blob: blob,
+        operation: :download
+      )
+
+    assert {:error, :read_layer_failed} =
+             BlobIO.read(blob, read_bctx, layers: [FailingReadLayer])
   end
 
   test "serving_strategy returns the service URL strategy" do
@@ -114,6 +430,34 @@ defmodule AshStorage.BlobIOTest do
     assert {:proxy_url, ^expected_url} = BlobIO.serving_strategy(blob, serve_bctx, opts)
 
     assert BlobIO.url(blob, serve_bctx, opts) == expected_url
+  end
+
+  test "serving layers can select the proxy strategy" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    {:ok, blob} = BlobIO.write("data", bctx, filename: "photo.jpg")
+
+    serve_bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        blob: blob,
+        operation: :serve
+      )
+
+    layers = [{ServingLayer, pid: self(), proxy_base_url: "/layered/proxy"}]
+
+    assert BlobIO.url(blob, serve_bctx, layers: layers) == "/layered/proxy/#{blob.key}"
+
+    assert_receive {:layer, :serving, key}
+    assert key == blob.key
   end
 
   test "proxy URL strategy can sign proxy URLs" do
@@ -178,5 +522,37 @@ defmodule AshStorage.BlobIOTest do
     assert result.blob.content_type == "image/jpeg"
     assert result.blob.byte_size == 123
     assert result.url == "http://test.local/storage/direct/#{result.blob.key}"
+  end
+
+  test "direct upload layers can adjust blob metadata before upload info is prepared" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :direct_upload
+      )
+
+    layers = [{DirectUploadLayer, pid: self()}]
+
+    assert {:ok, result} =
+             BlobIO.prepare_direct_upload(bctx,
+               filename: "photo.jpg",
+               content_type: "image/jpeg",
+               layers: layers
+             )
+
+    assert result.blob.filename == "layered-photo.jpg"
+
+    assert layer_metadata(result.blob.metadata) == [
+             %{
+               "layer_id" => "direct-upload-layer",
+               "version" => 1,
+               "metadata" => %{"policy" => "adjust-filename"}
+             }
+           ]
+
+    assert_receive {:layer, :direct_upload, "photo.jpg"}
   end
 end
