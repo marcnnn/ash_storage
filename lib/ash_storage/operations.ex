@@ -71,40 +71,18 @@ defmodule AshStorage.Operations do
   is involved yet.
   """
   def prepare_direct_upload(resource, attachment_name, opts \\ []) do
-    with {:ok, attachment_def} <- Info.attachment(resource, attachment_name),
-         {:ok, {service_mod, service_opts}} <- resolve_service(resource, attachment_def) do
-      ctx = build_context(service_opts, resource, attachment_def, opts)
-
+    with {:ok, attachment_def} <- Info.attachment(resource, attachment_name) do
       {arg_opts, action_opts} =
         Keyword.split(opts, [:filename, :content_type, :byte_size, :checksum, :metadata])
 
-      filename = Keyword.fetch!(arg_opts, :filename)
-      content_type = Keyword.get(arg_opts, :content_type, "application/octet-stream")
-      byte_size = Keyword.get(arg_opts, :byte_size, 0)
-      checksum = Keyword.get(arg_opts, :checksum, "")
-      metadata = Keyword.get(arg_opts, :metadata, %{})
+      bctx =
+        BlobIO.BlobContext.from_opts(resource, attachment_def,
+          actor: Keyword.get(action_opts, :actor),
+          tenant: Keyword.get(action_opts, :tenant),
+          operation: :direct_upload
+        )
 
-      key = AshStorage.generate_key()
-      blob_resource = Info.storage_blob_resource!(resource)
-
-      with {:ok, blob} <-
-             Ash.create(
-               blob_resource,
-               %{
-                 key: key,
-                 filename: filename,
-                 content_type: content_type,
-                 byte_size: byte_size,
-                 checksum: checksum,
-                 service_name: service_mod,
-                 service_opts: persistable_service_opts(service_mod, service_opts),
-                 metadata: metadata
-               },
-               Keyword.merge(action_opts, action: :create)
-             ),
-           {:ok, upload_info} <- service_mod.direct_upload(key, ctx) do
-        {:ok, Map.put(upload_info, :blob, blob)}
-      end
+      BlobIO.prepare_direct_upload(bctx, Keyword.put(arg_opts, :ash_opts, action_opts))
     end
   end
 
@@ -395,19 +373,6 @@ defmodule AshStorage.Operations do
             :ok
         end
       end
-    end
-  end
-
-  defp persistable_service_opts(service_mod, service_opts) do
-    if function_exported?(service_mod, :service_opts_fields, 0) do
-      fields = service_mod.service_opts_fields()
-      field_names = Keyword.keys(fields)
-
-      service_opts
-      |> Keyword.take(field_names)
-      |> Map.new()
-    else
-      %{}
     end
   end
 

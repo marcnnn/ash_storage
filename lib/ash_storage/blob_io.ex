@@ -25,6 +25,73 @@ defmodule AshStorage.BlobIO do
   end
 
   @doc """
+  Return the current serving strategy for a blob.
+
+  The only strategy today is `{:service_url, url}`. Returning a strategy
+  instead of a bare URL gives wrappers, proxy-only serving, and pending staged
+  objects one place to affect serving later.
+  """
+  def serving_strategy(nil, %BlobContext{}), do: :not_servable
+
+  def serving_strategy(blob, %BlobContext{} = bctx) do
+    case resolve_service(bctx, []) do
+      {:ok, {service_mod, service_opts}} ->
+        service_ctx =
+          bctx
+          |> BlobContext.put_blob(blob)
+          |> BlobContext.to_service_context(service_opts)
+
+        {:service_url, service_mod.url(blob.key, service_ctx)}
+
+      {:error, _reason} ->
+        :not_servable
+    end
+  end
+
+  @doc "Return a URL for servable blobs, or `nil` otherwise."
+  def url(blob, %BlobContext{} = bctx) do
+    case serving_strategy(blob, bctx) do
+      {:service_url, url} -> url
+      _other -> nil
+    end
+  end
+
+  @doc "Create a pending blob record and return service-specific direct upload info."
+  def prepare_direct_upload(%BlobContext{} = bctx, opts) when is_list(opts) do
+    filename = Keyword.fetch!(opts, :filename)
+    content_type = Keyword.get(opts, :content_type, "application/octet-stream")
+    byte_size = Keyword.get(opts, :byte_size, 0)
+    checksum = Keyword.get(opts, :checksum, "")
+    metadata = Keyword.get(opts, :metadata, %{})
+    ash_opts = Keyword.get(opts, :ash_opts, [])
+
+    with {:ok, {service_mod, service_opts}} <- resolve_service(bctx, opts) do
+      key = Keyword.get_lazy(opts, :key, &AshStorage.generate_key/0)
+      service_ctx = BlobContext.to_service_context(bctx, service_opts)
+      blob_resource = Info.storage_blob_resource!(bctx.resource)
+
+      with {:ok, blob} <-
+             Ash.create(
+               blob_resource,
+               %{
+                 key: key,
+                 filename: filename,
+                 content_type: content_type,
+                 byte_size: byte_size,
+                 checksum: checksum,
+                 service_name: service_mod,
+                 service_opts: persistable_service_opts(service_mod, service_opts),
+                 metadata: metadata
+               },
+               Keyword.merge(ash_opts, action: :create)
+             ),
+           {:ok, upload_info} <- service_mod.direct_upload(key, service_ctx) do
+        {:ok, Map.put(upload_info, :blob, blob)}
+      end
+    end
+  end
+
+  @doc """
   Write logical bytes to storage and create a blob record.
 
   Options:
@@ -33,7 +100,7 @@ defmodule AshStorage.BlobIO do
   - `:content_type` - MIME type, defaults to `"application/octet-stream"`.
   - `:metadata` - blob metadata, defaults to `%{}`.
   - `:service` - optional `{service_mod, service_opts}` tuple. Defaults to
-    resolving the service from `ctx.resource` and `ctx.attachment`.
+    resolving the service from `bctx.resource` and `bctx.attachment`.
   - `:ash_opts` - options passed to `Ash.create/3`.
   - `:action` - create action, defaults to `:create`.
   - `:blob_attrs` - additional blob attributes, e.g. variant linkage.

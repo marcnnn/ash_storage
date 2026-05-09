@@ -61,4 +61,53 @@ defmodule AshStorage.BlobIOTest do
 
     assert {:ok, "hello world"} = BlobIO.read(blob, read_bctx)
   end
+
+  test "serving_strategy returns the service URL strategy" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    {:ok, blob} = BlobIO.write("data", bctx, filename: "photo.jpg")
+
+    serve_bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        blob: blob,
+        operation: :serve
+      )
+
+    assert {:service_url, "http://test.local/storage/" <> _} =
+             BlobIO.serving_strategy(blob, serve_bctx)
+
+    assert BlobIO.url(blob, serve_bctx) == "http://test.local/storage/#{blob.key}"
+  end
+
+  test "prepare_direct_upload creates a pending blob and upload info" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :direct_upload
+      )
+
+    assert {:ok, result} =
+             BlobIO.prepare_direct_upload(bctx,
+               filename: "photo.jpg",
+               content_type: "image/jpeg",
+               byte_size: 123
+             )
+
+    assert result.blob.filename == "photo.jpg"
+    assert result.blob.content_type == "image/jpeg"
+    assert result.blob.byte_size == 123
+    assert result.url == "http://test.local/storage/direct/#{result.blob.key}"
+  end
 end

@@ -85,6 +85,8 @@ defmodule AshStorage.BlobIO.BlobContext do
   Project a BlobIO context into the service context expected by service modules.
   """
   def to_service_context(%__MODULE__{} = bctx, service_opts \\ []) do
+    service_opts = maybe_put_original_filename(service_opts, bctx.blob)
+
     Service.Context.new(service_opts,
       resource: bctx.resource,
       attachment: bctx.attachment,
@@ -92,6 +94,13 @@ defmodule AshStorage.BlobIO.BlobContext do
       tenant: bctx.tenant
     )
   end
+
+  defp maybe_put_original_filename(service_opts, %{filename: filename})
+       when is_binary(filename) do
+    Keyword.put(service_opts, :original_filename, filename)
+  end
+
+  defp maybe_put_original_filename(service_opts, _blob), do: service_opts
 
   defp attachment_name(%{name: name}), do: name
   defp attachment_name(_), do: nil
