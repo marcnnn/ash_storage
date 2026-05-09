@@ -10,6 +10,9 @@ defmodule AshStorage.BlobIO do
   alias AshStorage.BlobIO.BlobContext
   alias AshStorage.Info
   alias AshStorage.Service.Context
+  alias AshStorage.Token
+
+  @proxy_url_opts [:expires_in, :disposition, :filename]
 
   @doc "Read a blob's logical bytes from its configured storage service."
   def read(blob, %BlobContext{} = bctx) do
@@ -24,17 +27,49 @@ defmodule AshStorage.BlobIO do
     blob.service_name.download(blob.key, service_ctx)
   end
 
+  @doc "Read raw service bytes for a key through the logical BlobIO boundary."
+  def read_key(key, {service_mod, service_opts}, %BlobContext{} = bctx)
+      when is_binary(key) and is_list(service_opts) do
+    service_ctx = BlobContext.to_service_context(bctx, service_opts)
+    service_mod.download(key, service_ctx)
+  end
+
   @doc """
   Return the current serving strategy for a blob.
 
-  The only strategy today is `{:service_url, url}`. Returning a strategy
-  instead of a bare URL gives wrappers, proxy-only serving, and pending staged
-  objects one place to affect serving later.
-  """
-  def serving_strategy(nil, %BlobContext{}), do: :not_servable
+  Strategies currently include:
 
-  def serving_strategy(blob, %BlobContext{} = bctx) do
-    case resolve_service(bctx, []) do
+  - `{:service_url, url}` - use the configured storage service's URL.
+  - `{:proxy_url, url}` - use an application proxy URL for the blob key.
+
+  Returning a strategy instead of a bare URL gives wrappers, proxy-only serving,
+  and pending staged objects one place to affect serving later.
+  """
+  def serving_strategy(blob, bctx, opts \\ [])
+
+  def serving_strategy(nil, %BlobContext{}, _opts), do: :not_servable
+
+  def serving_strategy(blob, %BlobContext{} = bctx, opts) when is_list(opts) do
+    case serving_mode(opts) do
+      :service_url -> service_url_strategy(blob, bctx, opts)
+      :proxy -> proxy_url_strategy(blob, opts)
+      _other -> :not_servable
+    end
+  end
+
+  @doc "Return a URL for servable blobs, or `nil` otherwise."
+  def url(blob, bctx, opts \\ [])
+
+  def url(blob, %BlobContext{} = bctx, opts) when is_list(opts) do
+    case serving_strategy(blob, bctx, opts) do
+      {:service_url, url} -> url
+      {:proxy_url, url} -> url
+      _other -> nil
+    end
+  end
+
+  defp service_url_strategy(blob, bctx, opts) do
+    case resolve_service(bctx, opts) do
       {:ok, {service_mod, service_opts}} ->
         service_ctx =
           bctx
@@ -48,11 +83,18 @@ defmodule AshStorage.BlobIO do
     end
   end
 
-  @doc "Return a URL for servable blobs, or `nil` otherwise."
-  def url(blob, %BlobContext{} = bctx) do
-    case serving_strategy(blob, bctx) do
-      {:service_url, url} -> url
-      _other -> nil
+  defp proxy_url_strategy(blob, opts) do
+    case Keyword.fetch(opts, :proxy_base_url) do
+      {:ok, base_url} when is_binary(base_url) ->
+        url =
+          base_url
+          |> proxy_url(blob.key)
+          |> maybe_sign_proxy_url(blob.key, opts)
+
+        {:proxy_url, url}
+
+      :error ->
+        :not_servable
     end
   end
 
@@ -160,6 +202,23 @@ defmodule AshStorage.BlobIO do
   end
 
   defp resolve_service_from_context(_bctx), do: {:error, :no_service_configured}
+
+  defp serving_mode(opts),
+    do: Keyword.get(opts, :serve, Keyword.get(opts, :strategy, :service_url))
+
+  defp proxy_url(base_url, key) do
+    base_url = String.trim_trailing(base_url, "/")
+    key = String.trim_leading(key, "/")
+
+    "#{base_url}/#{key}"
+  end
+
+  defp maybe_sign_proxy_url(url, key, opts) do
+    case Keyword.get(opts, :proxy_secret, Keyword.get(opts, :secret)) do
+      nil -> url
+      secret -> Token.signed_url(url, secret, key, Keyword.take(opts, @proxy_url_opts))
+    end
+  end
 
   defp normalize_upload(:ok), do: {:ok, %{}}
   defp normalize_upload({:ok, attrs}) when is_map(attrs), do: {:ok, attrs}

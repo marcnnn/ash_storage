@@ -29,6 +29,8 @@ defmodule AshStorage.Plug.Proxy do
 
   @behaviour Plug
 
+  alias AshStorage.BlobIO
+
   @impl true
   def init(opts) do
     {service_mod, service_opts} = Keyword.fetch!(opts, :service)
@@ -51,9 +53,9 @@ defmodule AshStorage.Plug.Proxy do
     else
       case verify_signature(conn, opts) do
         :ok ->
-          ctx = AshStorage.Service.Context.new(opts.service_opts)
+          bctx = BlobIO.BlobContext.new(operation: :serve)
 
-          case opts.service_mod.download(key, ctx) do
+          case BlobIO.read_key(key, {opts.service_mod, opts.service_opts}, bctx) do
             {:ok, data} ->
               content_type = MIME.from_path(key)
 

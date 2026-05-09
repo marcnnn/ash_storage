@@ -4,9 +4,10 @@ defmodule AshStorage.Plug.ProxyTest do
   import Plug.Test
 
   alias AshStorage.Plug.Proxy
+  alias AshStorage.Service
 
   setup do
-    AshStorage.Service.Test.reset!()
+    Service.Test.reset!()
     :ok
   end
 
@@ -14,7 +15,7 @@ defmodule AshStorage.Plug.ProxyTest do
     plug_opts =
       Proxy.init(
         Keyword.merge(
-          [service: {AshStorage.Service.Test, []}],
+          [service: {Service.Test, []}],
           opts
         )
       )
@@ -25,17 +26,30 @@ defmodule AshStorage.Plug.ProxyTest do
 
   describe "proxying files" do
     test "serves file from storage service" do
-      ctx = AshStorage.Service.Context.new([])
-      AshStorage.Service.Test.upload("test/file.txt", "proxy content", ctx)
+      ctx = Service.Context.new([])
+      Service.Test.upload("test/file.txt", "proxy content", ctx)
 
       conn = call("/test/file.txt")
       assert conn.status == 200
       assert conn.resp_body == "proxy content"
     end
 
+    test "serves file through BlobIO with configured service opts" do
+      table = __MODULE__.ConfiguredProxy
+      Service.Test.start(name: table)
+      Service.Test.reset!(name: table)
+
+      ctx = Service.Context.new(name: table)
+      Service.Test.upload("test/file.txt", "configured proxy content", ctx)
+
+      conn = call("/test/file.txt", service: {Service.Test, [name: table]})
+      assert conn.status == 200
+      assert conn.resp_body == "configured proxy content"
+    end
+
     test "sets content-type from key extension" do
-      ctx = AshStorage.Service.Context.new([])
-      AshStorage.Service.Test.upload("photo.jpg", "image data", ctx)
+      ctx = Service.Context.new([])
+      Service.Test.upload("photo.jpg", "image data", ctx)
 
       conn = call("/photo.jpg")
       assert conn.status == 200
@@ -58,23 +72,23 @@ defmodule AshStorage.Plug.ProxyTest do
     @secret "proxy-secret-key-32bytes!!!!!!!!"
 
     test "rejects requests without token" do
-      ctx = AshStorage.Service.Context.new([])
-      AshStorage.Service.Test.upload("secret.txt", "secret data", ctx)
+      ctx = Service.Context.new([])
+      Service.Test.upload("secret.txt", "secret data", ctx)
 
       conn = call("/secret.txt", secret: @secret)
       assert conn.status == 403
     end
 
     test "serves file with valid token" do
-      ctx = AshStorage.Service.Context.new([])
-      AshStorage.Service.Test.upload("secret.txt", "secret data", ctx)
+      ctx = Service.Context.new([])
+      Service.Test.upload("secret.txt", "secret data", ctx)
 
       expires = System.system_time(:second) + 3600
       token = AshStorage.Token.sign(@secret, "secret.txt", expires)
 
       plug_opts =
         Proxy.init(
-          service: {AshStorage.Service.Test, []},
+          service: {Service.Test, []},
           secret: @secret
         )
 

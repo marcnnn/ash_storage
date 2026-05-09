@@ -88,6 +88,75 @@ defmodule AshStorage.BlobIOTest do
     assert BlobIO.url(blob, serve_bctx) == "http://test.local/storage/#{blob.key}"
   end
 
+  test "serving_strategy can return a proxy URL strategy" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    {:ok, blob} = BlobIO.write("data", bctx, filename: "photo.jpg")
+
+    serve_bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        blob: blob,
+        operation: :serve
+      )
+
+    opts = [serve: :proxy, proxy_base_url: "/proxy/storage/"]
+    expected_url = "/proxy/storage/#{blob.key}"
+
+    assert {:proxy_url, ^expected_url} = BlobIO.serving_strategy(blob, serve_bctx, opts)
+
+    assert BlobIO.url(blob, serve_bctx, opts) == expected_url
+  end
+
+  test "proxy URL strategy can sign proxy URLs" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    {:ok, blob} = BlobIO.write("data", bctx, filename: "photo.jpg")
+
+    serve_bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        blob: blob,
+        operation: :serve
+      )
+
+    url =
+      BlobIO.url(blob, serve_bctx,
+        serve: :proxy,
+        proxy_base_url: "/proxy/storage",
+        proxy_secret: "proxy-secret",
+        expires_in: 300,
+        disposition: "attachment",
+        filename: "photo.jpg"
+      )
+
+    assert %URI{path: "/proxy/storage/" <> key, query: query} = URI.parse(url)
+    assert key == blob.key
+
+    params = URI.decode_query(query)
+    expires_at = String.to_integer(params["expires"])
+
+    assert params["token"] == AshStorage.Token.sign("proxy-secret", blob.key, expires_at)
+    assert params["disposition"] == "attachment"
+    assert params["filename"] == "photo.jpg"
+  end
+
   test "prepare_direct_upload creates a pending blob and upload info" do
     {:ok, attachment} = Info.attachment(Post, :cover_image)
 
