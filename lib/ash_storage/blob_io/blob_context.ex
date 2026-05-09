@@ -1,0 +1,98 @@
+defmodule AshStorage.BlobIO.BlobContext do
+  @moduledoc """
+  Logical operation context for blob IO.
+
+  `AshStorage.Service.Context` remains the context passed to raw storage
+  services. This struct is the outer context for logical attachment operations
+  that may involve records, attachment rows, variants, analyzers, staging, or
+  other state that does not belong on the service adapter boundary.
+  """
+
+  alias AshStorage.Service
+
+  defstruct [
+    :resource,
+    :attachment,
+    :record,
+    :attachment_row,
+    :blob,
+    :actor,
+    :tenant,
+    :operation,
+    :name,
+    :variant,
+    :analyzer
+  ]
+
+  @type t :: %__MODULE__{
+          resource: module() | nil,
+          attachment: struct() | nil,
+          record: struct() | nil,
+          attachment_row: struct() | nil,
+          blob: struct() | nil,
+          actor: term(),
+          tenant: term(),
+          operation: atom() | nil,
+          name: atom() | nil,
+          variant: atom() | nil,
+          analyzer: module() | nil
+        }
+
+  @doc "Build a BlobIO context from keyword options."
+  def new(opts \\ []) when is_list(opts) do
+    attachment = Keyword.get(opts, :attachment)
+
+    %__MODULE__{
+      resource: Keyword.get(opts, :resource),
+      attachment: attachment,
+      record: Keyword.get(opts, :record),
+      attachment_row: Keyword.get(opts, :attachment_row),
+      blob: Keyword.get(opts, :blob),
+      actor: Keyword.get(opts, :actor),
+      tenant: Keyword.get(opts, :tenant),
+      operation: Keyword.get(opts, :operation),
+      name: Keyword.get(opts, :name, attachment_name(attachment)),
+      variant: Keyword.get(opts, :variant),
+      analyzer: Keyword.get(opts, :analyzer)
+    }
+  end
+
+  @doc "Build context from an Ash changeset and an attachment definition."
+  def from_changeset(changeset, attachment, opts \\ []) do
+    opts
+    |> Keyword.put_new(:resource, changeset.resource)
+    |> Keyword.put_new(:record, changeset.data)
+    |> Keyword.put_new(:attachment, attachment)
+    |> Keyword.put_new(:actor, changeset.context[:private][:actor])
+    |> Keyword.put_new(:tenant, changeset.tenant)
+    |> new()
+  end
+
+  @doc "Build context from operation options used by public APIs."
+  def from_opts(resource, attachment, opts \\ []) do
+    opts
+    |> Keyword.put_new(:resource, resource)
+    |> Keyword.put_new(:attachment, attachment)
+    |> Keyword.put_new(:actor, Keyword.get(opts, :actor))
+    |> Keyword.put_new(:tenant, Keyword.get(opts, :tenant))
+    |> new()
+  end
+
+  @doc "Attach the current blob to an existing BlobContext."
+  def put_blob(%__MODULE__{} = bctx, blob), do: %{bctx | blob: blob}
+
+  @doc """
+  Project a BlobIO context into the service context expected by service modules.
+  """
+  def to_service_context(%__MODULE__{} = bctx, service_opts \\ []) do
+    Service.Context.new(service_opts,
+      resource: bctx.resource,
+      attachment: bctx.attachment,
+      actor: bctx.actor,
+      tenant: bctx.tenant
+    )
+  end
+
+  defp attachment_name(%{name: name}), do: name
+  defp attachment_name(_), do: nil
+end

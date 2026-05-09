@@ -15,6 +15,7 @@ defmodule AshStorage.Operations do
 
   require Ash.Query
 
+  alias AshStorage.BlobIO
   alias AshStorage.Info
   alias AshStorage.Service.Context
 
@@ -206,17 +207,16 @@ defmodule AshStorage.Operations do
   - `:tenant` - the current tenant
   """
   def download(blob, opts \\ []) do
-    ctx =
-      blob
-      |> build_blob_context(opts)
-      |> Context.put_expected_md5(presence(blob.checksum))
+    bctx =
+      BlobIO.BlobContext.new(
+        blob: blob,
+        actor: Keyword.get(opts, :actor),
+        tenant: Keyword.get(opts, :tenant),
+        operation: :download
+      )
 
-    blob.service_name.download(blob.key, ctx)
+    BlobIO.read(blob, bctx)
   end
-
-  defp presence(nil), do: nil
-  defp presence(""), do: nil
-  defp presence(value), do: value
 
   @doc """
   Run a specific analyzer on a blob, downloading the file from storage if needed.
@@ -238,7 +238,16 @@ defmodule AshStorage.Operations do
         content_type = blob.content_type || "application/octet-stream"
 
         if analyzer_module.accept?(content_type) do
-          with {:ok, data} <- download(blob, opts) do
+          bctx =
+            BlobIO.BlobContext.new(
+              blob: blob,
+              actor: Keyword.get(opts, :actor),
+              tenant: Keyword.get(opts, :tenant),
+              operation: :analyze,
+              analyzer: analyzer_module
+            )
+
+          with {:ok, data} <- BlobIO.read(blob, bctx) do
             path =
               Path.join(
                 System.tmp_dir!(),
@@ -387,15 +396,6 @@ defmodule AshStorage.Operations do
         end
       end
     end
-  end
-
-  defp build_blob_context(blob, opts) do
-    blob = Ash.load!(blob, :parsed_service_opts)
-
-    Context.new(blob.parsed_service_opts || [],
-      actor: Keyword.get(opts, :actor),
-      tenant: Keyword.get(opts, :tenant)
-    )
   end
 
   defp persistable_service_opts(service_mod, service_opts) do
