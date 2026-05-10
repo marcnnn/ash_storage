@@ -54,6 +54,68 @@ staging or a finalizable target location. It should return a result manifest
 rather than directly creating canonical blob records unless the work item
 explicitly allows trusted worker finalization.
 
+## Application-owned Oban jobs today
+
+Applications do not need a future materialization subsystem just to make their
+own Oban workers layer-aware. Treat BlobIO as the public boundary for stored
+blob bytes: enqueue durable identity, resolve context in the worker, and use
+`AshStorage.BlobIO.read/3` and `AshStorage.BlobIO.write/3` instead of calling
+storage services directly.
+
+For example, a job that processes an existing blob can carry a blob id, tenant,
+attachment name, and whatever application ids are needed for finalization. The
+worker can reconstruct the logical read context:
+
+```elixir
+{:ok, attachment_def} = AshStorage.Info.attachment(MyApp.Document, :source)
+{:ok, blob} = Ash.get(MyApp.Blob, blob_id, tenant: tenant)
+
+bctx =
+  AshStorage.BlobIO.BlobContext.new(
+    resource: MyApp.Document,
+    attachment: attachment_def,
+    blob: blob,
+    tenant: tenant,
+    operation: :application_job
+  )
+
+{:ok, source_bytes} = AshStorage.BlobIO.read(blob, bctx)
+```
+
+If the job creates a new stored artifact, build a target context and write the
+logical bytes through BlobIO:
+
+```elixir
+{:ok, target_attachment_def} =
+  AshStorage.Info.attachment(MyApp.Document, :preview)
+
+target_bctx =
+  AshStorage.BlobIO.BlobContext.new(
+    resource: MyApp.Document,
+    attachment: target_attachment_def,
+    tenant: tenant,
+    operation: :application_job
+  )
+
+{:ok, preview_blob} =
+  AshStorage.BlobIO.write(preview_bytes, target_bctx,
+    filename: "preview.pdf",
+    content_type: "application/pdf",
+    metadata: %{}
+  )
+```
+
+The application should then link `preview_blob` to its domain object through
+its own Ash action or workflow. BlobIO writes bytes and creates blob records;
+application code still owns job semantics, authorization posture, and domain
+finalization.
+
+Use `AshStorage.BlobIO.read_key/4` only for explicit raw handoff cases where
+the caller already knows the service and layer chain. For ordinary application
+jobs that start from persisted blob records, prefer `read/3` so persisted
+layer metadata, encryption envelopes, checksums, and future materialization
+state have one consistent path.
+
 ### Finalizer
 
 The finalizer validates worker output, writes or promotes canonical blobs,

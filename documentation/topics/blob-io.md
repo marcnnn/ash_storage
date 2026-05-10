@@ -74,6 +74,21 @@ deploy. If a blob has persisted layer metadata and runtime layer context cannot
 be recovered, the worker should fail clearly instead of reading raw service
 bytes.
 
+### Application Oban jobs
+
+Application-owned Oban jobs should use BlobIO as the public storage boundary
+when they process AshStorage blobs. The job payload should carry durable
+identity, such as a blob id, resource module or known worker type, attachment
+name, tenant, and application-specific output/finalization data. The worker can
+then load the blob, recover the attachment definition, build a
+`AshStorage.BlobIO.BlobContext`, and call `AshStorage.BlobIO.read/3`.
+
+If the job creates stored output, write the new logical bytes through
+`AshStorage.BlobIO.write/3` with a target `BlobContext`, then finalize the
+domain relationship through the application's own Ash action or workflow.
+Avoid passing storage keys, raw service options, plaintext DEKs, or large byte
+payloads as the primary Oban interface.
+
 ### Envelope encryption
 
 `AshStorage.BlobIO.Layer.Encryption` adds AES-256-GCM envelope encryption as a
