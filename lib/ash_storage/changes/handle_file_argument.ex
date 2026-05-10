@@ -4,6 +4,7 @@ defmodule AshStorage.Changes.HandleFileArgument do
 
   require Ash.Query
 
+  alias AshStorage.AnalyzerMetadata
   alias AshStorage.BlobIO
   alias AshStorage.Info
 
@@ -183,7 +184,11 @@ defmodule AshStorage.Changes.HandleFileArgument do
         Map.new(normalized, fn {module, _analyze, opts, write_attributes} ->
           string_opts = Map.new(opts, fn {k, v} -> {to_string(k), v} end)
 
-          entry = %{"status" => "pending", "opts" => string_opts}
+          entry = %{
+            "status" => "pending",
+            "opts" => string_opts,
+            "source" => AnalyzerMetadata.source(record.__struct__, attachment_def)
+          }
 
           entry =
             if write_attributes != [] do

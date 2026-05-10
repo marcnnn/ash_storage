@@ -15,7 +15,9 @@ defmodule AshStorage.Operations do
 
   require Ash.Query
 
+  alias AshStorage.AnalyzerMetadata
   alias AshStorage.BlobIO
+  alias AshStorage.BlobIO.Support, as: BlobIOSupport
   alias AshStorage.Info
   alias AshStorage.Service.Context
 
@@ -216,16 +218,9 @@ defmodule AshStorage.Operations do
         content_type = blob.content_type || "application/octet-stream"
 
         if analyzer_module.accept?(content_type) do
-          bctx =
-            BlobIO.BlobContext.new(
-              blob: blob,
-              actor: Keyword.get(opts, :actor),
-              tenant: Keyword.get(opts, :tenant),
-              operation: :analyze,
-              analyzer: analyzer_module
-            )
-
-          with {:ok, data} <- BlobIO.read(blob, bctx) do
+          with {:ok, bctx} <-
+                 analyzer_blob_context(blob, analyzer_entry, analyzer_key, analyzer_module, opts),
+               {:ok, data} <- BlobIO.read(blob, bctx) do
             path =
               Path.join(
                 System.tmp_dir!(),
@@ -343,6 +338,41 @@ defmodule AshStorage.Operations do
   end
 
   # -- Private helpers --
+
+  defp analyzer_blob_context(blob, analyzer_entry, analyzer_key, analyzer_module, opts) do
+    case AnalyzerMetadata.fetch_source(analyzer_entry) do
+      {:ok, resource, attachment_def} ->
+        {:ok, build_analyzer_blob_context(blob, analyzer_module, opts, resource, attachment_def)}
+
+      :missing ->
+        if BlobIOSupport.layer_metadata_from_blob(blob) == [] do
+          {:ok, build_analyzer_blob_context(blob, analyzer_module, opts)}
+        else
+          {:error, {:missing_blob_io_context, :analyzer, analyzer_key}}
+        end
+
+      {:error, reason} ->
+        {:error, {:invalid_blob_io_context, :analyzer, analyzer_key, reason}}
+    end
+  end
+
+  defp build_analyzer_blob_context(
+         blob,
+         analyzer_module,
+         opts,
+         resource \\ nil,
+         attachment \\ nil
+       ) do
+    BlobIO.BlobContext.new(
+      resource: resource,
+      attachment: attachment,
+      blob: blob,
+      actor: Keyword.get(opts, :actor),
+      tenant: Keyword.get(opts, :tenant),
+      operation: :analyze,
+      analyzer: analyzer_module
+    )
+  end
 
   # sobelow_skip ["DOS.BinToAtom"]
   defp maybe_apply_oban_write_attributes(analyzer_entry, metadata_to_merge) do
