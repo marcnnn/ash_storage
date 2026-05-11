@@ -5,6 +5,7 @@ defmodule AshStorage.Plug.ProxyTest do
 
   alias AshStorage.Plug.Proxy
   alias AshStorage.Service
+  alias AshStorage.Test.LayeredPost
 
   defmodule PrefixReadLayer do
     @behaviour AshStorage.BlobIO.Layer
@@ -68,6 +69,35 @@ defmodule AshStorage.Plug.ProxyTest do
       assert conn.resp_body == "proxy content"
     end
 
+    test "serves blob-aware proxy requests through persisted layer metadata" do
+      {:ok, attachment} = AshStorage.Info.attachment(LayeredPost, :cover_image)
+
+      bctx =
+        AshStorage.BlobIO.BlobContext.new(
+          resource: LayeredPost,
+          attachment: attachment,
+          operation: :attach
+        )
+
+      {:ok, blob} =
+        AshStorage.BlobIO.write("layered proxy content", bctx,
+          filename: "layered.txt",
+          content_type: "text/plain"
+        )
+
+      assert {:ok, "layered proxy content-resource-cover"} =
+               Service.Test.download(blob.key, [])
+
+      plug_opts = Proxy.init(resource: LayeredPost, attachment: :cover_image)
+      conn = conn(:get, "/#{blob.key}") |> Proxy.call(plug_opts)
+
+      assert conn.status == 200
+      assert conn.resp_body == "layered proxy content"
+
+      [content_type] = Plug.Conn.get_resp_header(conn, "content-type")
+      assert content_type =~ "text/plain"
+    end
+
     test "sets content-type from key extension" do
       ctx = Service.Context.new([])
       Service.Test.upload("photo.jpg", "image data", ctx)
@@ -76,6 +106,89 @@ defmodule AshStorage.Plug.ProxyTest do
       assert conn.status == 200
       [content_type] = Plug.Conn.get_resp_header(conn, "content-type")
       assert content_type =~ "image/jpeg"
+    end
+
+    test "uses blob filename extension when stored content-type is generic" do
+      {:ok, attachment} = AshStorage.Info.attachment(LayeredPost, :cover_image)
+
+      bctx =
+        AshStorage.BlobIO.BlobContext.new(
+          resource: LayeredPost,
+          attachment: attachment,
+          operation: :attach
+        )
+
+      {:ok, blob} =
+        AshStorage.BlobIO.write("pdf content", bctx,
+          filename: "report.pdf",
+          content_type: "application/octet-stream"
+        )
+
+      plug_opts = Proxy.init(resource: LayeredPost, attachment: :cover_image)
+      conn = conn(:get, "/#{blob.key}") |> Proxy.call(plug_opts)
+
+      assert conn.status == 200
+
+      [content_type] = Plug.Conn.get_resp_header(conn, "content-type")
+      assert content_type =~ "application/pdf"
+    end
+
+    test "sets inline content-disposition with sanitized filename" do
+      ctx = Service.Context.new([])
+      Service.Test.upload("documents/file.enc", "pdf content", ctx)
+
+      conn = call(~s(/documents/file.enc?disposition=inline&filename=report"bad.pdf))
+      assert conn.status == 200
+
+      [content_disposition] = Plug.Conn.get_resp_header(conn, "content-disposition")
+      assert content_disposition == ~s(inline; filename="report_bad.pdf")
+    end
+
+    test "uses blob filename as content-type hint for encrypted keys" do
+      {:ok, attachment} = AshStorage.Info.attachment(LayeredPost, :cover_image)
+
+      filename = "2024-04 Labs Lipid.pdf"
+
+      bctx =
+        AshStorage.BlobIO.BlobContext.new(
+          resource: LayeredPost,
+          attachment: attachment,
+          operation: :attach
+        )
+
+      {:ok, blob} =
+        AshStorage.BlobIO.write("pdf content", bctx,
+          key: "documents/file.enc",
+          filename: filename,
+          content_type: "application/octet-stream"
+        )
+
+      plug_opts = Proxy.init(resource: LayeredPost, attachment: :cover_image)
+
+      conn =
+        conn(:get, "/#{blob.key}?disposition=inline&filename=#{URI.encode_www_form(filename)}")
+        |> Proxy.call(plug_opts)
+
+      assert conn.status == 200
+
+      [content_type] = Plug.Conn.get_resp_header(conn, "content-type")
+      assert content_type =~ "application/pdf"
+
+      [content_disposition] = Plug.Conn.get_resp_header(conn, "content-disposition")
+      assert content_disposition == ~s(inline; filename="#{filename}")
+    end
+
+    test "does not use signed filename as content-type hint for key-only proxying" do
+      ctx = Service.Context.new([])
+      Service.Test.upload("documents/file.enc", "pdf content", ctx)
+
+      filename = "2024-04 Labs Lipid.pdf"
+      conn = call("/documents/file.enc?filename=#{URI.encode_www_form(filename)}")
+
+      assert conn.status == 200
+
+      [content_type] = Plug.Conn.get_resp_header(conn, "content-type")
+      refute content_type =~ "application/pdf"
     end
 
     test "returns 404 for missing files" do
