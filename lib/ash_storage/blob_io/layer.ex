@@ -12,9 +12,9 @@ defmodule AshStorage.BlobIO.Layer do
   modules, vault modules, plaintext keys, and raw secrets belong in runtime
   configuration. Runtime configuration maps persisted ids back to layer modules.
 
-  The generic layer model is documented in the `BlobIO Layers` guide. The
+  The generic layer model is documented in the `Layers` guide. The
   bundled encryption layer and key-manager behavior are documented separately
-  in the `BlobIO Encryption` guide.
+  in the `Encryption` guide.
   """
 
   alias AshStorage.BlobIO.DirectUploads

@@ -53,7 +53,7 @@ makes concerns such as encryption, integrity metadata, and serving policy
 portable across storage services without turning each service into a custom
 application adapter.
 
-See [BlobIO Layers](blob-io-layers.md).
+See [Layers](layers.md).
 
 ### Serving and proxy paths
 
@@ -98,7 +98,7 @@ rewrapping. This gives applications one reusable encryption mechanism while
 letting them choose Cloak, KMS, tenant-specific keys, recipient wrapping, or
 other application-specific key-management policies.
 
-See [BlobIO Encryption](blob-io-encryption.md).
+See [Encryption](encryption.md).
 
 ## What this enables
 
@@ -120,17 +120,7 @@ Practical examples include:
   signatures and verifies them on read; triggered by normal reads and writes.
 - **Tenant or domain key namespaces:** configured at the resource or attachment
   level; triggered when writes prepare keys or service options.
-- **Background materialization and staging:** a future sibling to layers where
-  Oban jobs receive a durable work item, staging locations, and explicit source
-  and target material; triggered by variants, previews, document conversion, or
-  staged direct uploads. See [BlobIO Materialization](blob-io-materialization.md).
-- **Restricted-worker key handoff:** a future materialization mode where a
-  privileged planner/finalizer supplies short-lived source and target material
-  to workers that should not hold vault or KMS authority.
-- **Client or browser encrypted serving:** a future serving mode where BlobIO
-  can interpret the same persisted envelope metadata but return a richer
-  direct-encrypted response instead of proxying plaintext bytes.
 
 These are not all layers. Layers describe ordered logical IO behavior for a
-blob. Variants, analyzers, staging, materialization, and application workflows
-can use BlobIO without becoming layers themselves.
+blob. Variants, analyzers, and application workflows can use BlobIO without
+becoming layers themselves.

@@ -3,16 +3,16 @@ defmodule AshStorage.BlobIO do
   Logical blob IO boundary.
 
   This module centralizes the existing raw service read/write flow without
-  changing unlayered blob behavior. It is intentionally small: layers,
-  staging, materializers, and serving policy can build on this boundary without
-  each caller inventing its own service handoff shape.
+  changing unlayered blob behavior. It is intentionally small: layers, serving
+  policy, variants, analyzers, and application jobs can build on this boundary
+  without each caller inventing its own service handoff shape.
 
   BlobIO layers may be configured on the `storage` DSL, on an attachment, or
   supplied explicitly per call for raw handoff paths such as `read_key/4`.
   Layer modules receive phase-specific operation payloads for the parts of the
   BlobIO chain they implement.
 
-  See the `BlobIO`, `BlobIO Layers`, and `BlobIO Encryption` guides for the
+  See the `BlobIO`, `Layers`, and `Encryption` guides for the
   architecture, layer metadata model, and encryption/key-management examples.
   """
 

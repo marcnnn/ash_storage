@@ -4,8 +4,8 @@ defmodule AshStorage.BlobIO.BlobContext do
 
   `AshStorage.Service.Context` remains the context passed to raw storage
   services. This struct is the outer context for logical attachment operations
-  that may involve records, attachment rows, variants, analyzers, staging, or
-  other state that does not belong on the service adapter boundary.
+  that may involve records, attachment rows, variants, analyzers, or other
+  state that does not belong on the service adapter boundary.
 
   BlobIO operation structs carry a `BlobContext` as `blob_context`; layers can
   inspect that context without requiring every phase to grow another set of

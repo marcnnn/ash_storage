@@ -1,10 +1,10 @@
-# BlobIO Layers
+# Layers
 
-BlobIO layers are optional modules that participate in the logical file IO
-path. They sit above storage services: services still upload, download, delete,
-prepare direct uploads, and generate service URLs, while layers can transform
-bytes, add durable per-blob metadata, or adjust serving policy before the
-service is called.
+Layers are optional modules that participate in AshStorage's logical file IO
+path. They are implemented through BlobIO and sit above storage services:
+services still upload, download, delete, prepare direct uploads, and generate
+service URLs, while layers can transform bytes, add durable per-blob metadata,
+or adjust serving policy before the service is called.
 
 Use a layer when a concern must consistently apply across more than one IO
 entry point. If the behavior only derives another file, use a variant. If it
@@ -14,8 +14,8 @@ a custom service. Layers are for ordered logical blob behavior that needs blob
 context and may need durable metadata to read the blob later.
 
 See [BlobIO](blob-io.md) for the broader architecture and rolling-deploy
-guidance. See [BlobIO Encryption](blob-io-encryption.md) for the bundled
-encryption layer and key-management examples.
+guidance. See [Encryption](encryption.md) for the bundled encryption layer and
+key-management examples.
 
 ## Configuration
 
@@ -73,9 +73,9 @@ blobs unreadable.
 
 Use version values only for metadata contracts that need long-lived stability.
 Layer metadata and encryption envelopes qualify because blobs may be read long
-after deployment defaults have changed. Short-lived job handoff maps, analyzer
-source context, and materialization work descriptors usually should evolve
-through optional fields until they become independently durable formats.
+after deployment defaults have changed. Short-lived job handoff maps and
+analyzer source context usually should evolve through optional fields until
+they become independently durable formats.
 
 ## Ordering
 
@@ -138,10 +138,10 @@ Direct uploads are layer-aware, but not every layer can support them. A layer
 that needs the server to inspect or transform bytes may reject direct-upload
 preparation with a clear error.
 
-Use staging or future materialization work when the product needs direct
+Use an application-owned staging workflow when the product needs
 client-to-storage upload ergonomics together with server-side logical write
-behavior. In that model, the client uploads to a temporary staging location and
-a privileged server worker later writes the canonical blob through BlobIO.
+behavior. In that model, the client uploads to a temporary location and a
+privileged server worker later writes the canonical blob through BlobIO.
 
 ## Common layer families
 
@@ -161,8 +161,8 @@ a privileged server worker later writes the canonical blob through BlobIO.
 
 Some storage concerns should remain outside layers. Watermarks, previews,
 redactions, thumbnails, transcodes, and document normalization usually produce
-new blobs and fit variants or materialization. Malware scanning, OCR, and
-classification usually inspect an accepted blob and fit analyzers or
+new blobs and fit variants or application-owned jobs. Malware scanning, OCR,
+and classification usually inspect an accepted blob and fit analyzers or
 background jobs. Retention and legal hold may belong in resource policies or
 service-specific object-lock configuration unless they must participate in the
 logical BlobIO path.

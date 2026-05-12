@@ -28,7 +28,7 @@ defmodule AshStorage.BlobIO.Encryption do
           ash_opts: [actor: actor, tenant: tenant]
         )
 
-  See the `BlobIO Encryption` guide for a complete application-driven rewrap
+  See the `Encryption` guide for a complete application-driven rewrap
   example.
   """
 

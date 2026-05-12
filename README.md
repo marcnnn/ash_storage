@@ -342,9 +342,9 @@ See:
 
 - [BlobIO](documentation/topics/blob-io.md) for the architecture and delivered
   changes
-- [BlobIO Layers](documentation/topics/blob-io-layers.md) for layer
-  configuration, ordering, metadata, and serving behavior
-- [BlobIO Encryption](documentation/topics/blob-io-encryption.md) for envelope
+- [Layers](documentation/topics/layers.md) for layer configuration, ordering,
+  metadata, and serving behavior
+- [Encryption](documentation/topics/encryption.md) for envelope
   encryption, key managers, and DEK rewraps
 
 ## Roadmap

@@ -38,7 +38,7 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
   Direct uploads are not supported by this layer because server-side encryption
   requires the server to see the bytes before they reach storage.
 
-  See the `BlobIO Encryption` guide for key-manager examples and
+  See the `Encryption` guide for key-manager examples and
   application-driven DEK rewraps.
   """
 

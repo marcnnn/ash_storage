@@ -1,14 +1,15 @@
-# BlobIO Encryption
+# Encryption
 
-`AshStorage.BlobIO.Layer.Encryption` envelope-encrypts blob bytes before they
-reach the storage service and decrypts them after download. The layer owns the
-common byte mechanics: generate a random data encryption key (DEK), encrypt
+Encryption is implemented as a BlobIO layer:
+`AshStorage.BlobIO.Layer.Encryption`. It envelope-encrypts blob bytes before
+they reach the storage service and decrypts them after download. The layer owns
+the common byte mechanics: generate a random data encryption key (DEK), encrypt
 logical bytes with AES-256-GCM, persist IV/tag/envelope metadata, and use that
 metadata on read. Key management is deliberately separate so applications can
 reuse the same blob encryption layer with Cloak, KMS, tenant-selected KEKs,
 recipient wrapping, or their own key hierarchy.
 
-See [BlobIO Layers](blob-io-layers.md) for the generic layer model.
+See [Layers](layers.md) for the generic layer model.
 
 ## Configuration
 
@@ -187,6 +188,6 @@ read does not have enough information.
 The bundled encryption layer rejects direct uploads because server-side
 envelope encryption requires the server to see bytes before they reach storage.
 Applications that need direct-upload ergonomics with encrypted canonical blobs
-can use a future staging/materialization flow: upload to a temporary
-service-managed staging location, then let a server worker write the final blob
-through BlobIO.
+can use an application-owned staging workflow: upload to a temporary
+service-managed location, then let a server worker write the final blob through
+BlobIO.
