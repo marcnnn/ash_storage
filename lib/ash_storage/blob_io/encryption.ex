@@ -61,12 +61,12 @@ defmodule AshStorage.BlobIO.Encryption do
     with {:ok, layer_opts, metadata_entry, index} <-
            select_encryption_layer(bctx, opts, layer_metadata),
          operation = %RewrapOperation{
-           bctx: bctx,
+           blob_context: bctx,
            blob: blob,
            layer_id: EncryptionLayer.layer_id(layer_opts),
            layer_metadata: layer_metadata,
            metadata: entry_metadata(metadata_entry),
-           opts: opts
+           call_opts: opts
          },
          {:ok, operation} <- EncryptionLayer.rewrap(operation, layer_opts) do
       updated_layer_metadata =

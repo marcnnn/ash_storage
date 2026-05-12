@@ -98,11 +98,11 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
     serving_opts =
       opts
       |> Keyword.take(@serving_opts)
-      |> Keyword.merge(serving.opts)
+      |> Keyword.merge(serving.call_opts)
 
     case Keyword.fetch(serving_opts, :proxy_base_url) do
       {:ok, base_url} when is_binary(base_url) ->
-        {:ok, %{serving | opts: Keyword.put(serving_opts, :serve, :proxy), strategy: nil}}
+        {:ok, %{serving | call_opts: Keyword.put(serving_opts, :serve, :proxy), strategy: nil}}
 
       _missing_or_invalid ->
         {:ok, %{serving | strategy: :not_servable}}
@@ -236,17 +236,17 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
 
   defp fallback_rewrap_dek(key_manager, wrapped_dek, %RewrapOperation{} = operation, opts) do
     read = %Reader.Operation{
-      bctx: operation.bctx,
+      blob_context: operation.blob_context,
       blob: operation.blob,
       layer_metadata: operation.layer_metadata,
-      opts: operation.opts
+      call_opts: operation.call_opts
     }
 
     write = %Writer.Operation{
-      bctx: operation.bctx,
+      blob_context: operation.blob_context,
       blob: operation.blob,
       layer_metadata: operation.layer_metadata,
-      opts: operation.opts
+      call_opts: operation.call_opts
     }
 
     with {:ok, dek} <- unwrap_dek(key_manager, wrapped_dek, read, opts) do

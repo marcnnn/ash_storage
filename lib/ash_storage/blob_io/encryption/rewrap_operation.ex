@@ -10,20 +10,20 @@ defmodule AshStorage.BlobIO.Encryption.RewrapOperation do
   alias AshStorage.BlobIO.BlobContext
 
   defstruct [
-    :bctx,
+    :blob_context,
     :blob,
     :layer_id,
     metadata: %{},
     layer_metadata: [],
-    opts: []
+    call_opts: []
   ]
 
   @type t :: %__MODULE__{
-          bctx: BlobContext.t(),
+          blob_context: BlobContext.t(),
           blob: struct(),
           layer_id: String.t(),
           metadata: map(),
           layer_metadata: [map()],
-          opts: keyword()
+          call_opts: keyword()
         }
 end

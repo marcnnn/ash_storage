@@ -78,7 +78,7 @@ defmodule MyApp.DocumentKeyManager do
   def wrap_dek(dek, write, opts) do
     policy = Keyword.fetch!(opts, :policy)
 
-    with {:ok, wrapped} <- MyApp.KMS.wrap(dek, policy, write.bctx.actor) do
+    with {:ok, wrapped} <- MyApp.KMS.wrap(dek, policy, write.blob_context.actor) do
       {:ok,
        %{
          "format" => "my_app_kms",
@@ -93,16 +93,17 @@ defmodule MyApp.DocumentKeyManager do
     policy = MyApp.Policies.fetch!(wrapped_dek["policy_id"])
 
     with {:ok, encrypted_dek} <- Base.decode64(ciphertext) do
-      MyApp.KMS.unwrap(encrypted_dek, policy, read.bctx.actor, opts)
+      MyApp.KMS.unwrap(encrypted_dek, policy, read.blob_context.actor, opts)
     end
   end
 end
 ```
 
 The encryption layer passes the phase operation to the key manager. Applications
-can inspect `operation.bctx.resource`, `operation.bctx.attachment`,
-`operation.bctx.actor`, `operation.bctx.tenant`, or other context when deciding
-how to wrap or unwrap the DEK.
+can inspect `operation.blob_context.resource`,
+`operation.blob_context.attachment`, `operation.blob_context.actor`,
+`operation.blob_context.tenant`, or other context when deciding how to wrap or
+unwrap the DEK.
 
 ## Rewrapping envelope metadata
 
@@ -157,7 +158,7 @@ def rewrap_dek(wrapped_dek, operation, opts) do
   new_policy = Keyword.fetch!(opts, :policy)
 
   with {:ok, new_ciphertext} <-
-         MyApp.KMS.rewrap(wrapped_dek, new_policy, operation.bctx.actor) do
+         MyApp.KMS.rewrap(wrapped_dek, new_policy, operation.blob_context.actor) do
     {:ok,
      wrapped_dek
      |> Map.put("policy_id", new_policy.id)

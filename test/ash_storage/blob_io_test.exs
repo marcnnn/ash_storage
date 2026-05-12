@@ -131,7 +131,7 @@ defmodule AshStorage.BlobIOTest do
 
     @impl true
     def wrap_dek(dek, write, opts) do
-      send(opts[:pid], {:key_manager, :wrap_dek, byte_size(dek), write.bctx.operation})
+      send(opts[:pid], {:key_manager, :wrap_dek, byte_size(dek), write.blob_context.operation})
 
       {:ok,
        %{
@@ -146,7 +146,7 @@ defmodule AshStorage.BlobIOTest do
           read,
           opts
         ) do
-      send(opts[:pid], {:key_manager, :unwrap_dek, read.bctx.operation})
+      send(opts[:pid], {:key_manager, :unwrap_dek, read.blob_context.operation})
 
       with {:ok, "wrapped:" <> dek} <- Base.decode64(ciphertext) do
         {:ok, dek}
@@ -160,7 +160,7 @@ defmodule AshStorage.BlobIOTest do
     @impl true
     def wrap_dek(dek, write, opts) do
       prefix = Keyword.fetch!(opts, :prefix)
-      send(opts[:pid], {:prefix_key_manager, :wrap_dek, prefix, write.bctx.operation})
+      send(opts[:pid], {:prefix_key_manager, :wrap_dek, prefix, write.blob_context.operation})
 
       {:ok,
        %{
@@ -172,7 +172,7 @@ defmodule AshStorage.BlobIOTest do
 
     @impl true
     def unwrap_dek(%{"format" => "prefix", "ciphertext" => ciphertext}, read, opts) do
-      send(opts[:pid], {:prefix_key_manager, :unwrap_dek, read.bctx.operation})
+      send(opts[:pid], {:prefix_key_manager, :unwrap_dek, read.blob_context.operation})
 
       with {:ok, decoded} <- Base.decode64(ciphertext),
            [_prefix, dek] <- :binary.split(decoded, ":") do
@@ -187,7 +187,7 @@ defmodule AshStorage.BlobIOTest do
     @impl true
     def wrap_dek(dek, write, opts) do
       policy = Keyword.fetch!(opts, :policy)
-      send(opts[:pid], {:optimized_key_manager, :wrap_dek, policy, write.bctx.operation})
+      send(opts[:pid], {:optimized_key_manager, :wrap_dek, policy, write.blob_context.operation})
 
       {:ok,
        %{
@@ -199,14 +199,18 @@ defmodule AshStorage.BlobIOTest do
 
     @impl true
     def unwrap_dek(%{"format" => "optimized", "ciphertext" => ciphertext}, read, opts) do
-      send(opts[:pid], {:optimized_key_manager, :unwrap_dek, read.bctx.operation})
+      send(opts[:pid], {:optimized_key_manager, :unwrap_dek, read.blob_context.operation})
       Base.decode64(ciphertext)
     end
 
     @impl true
     def rewrap_dek(%{"format" => "optimized"} = wrapped_dek, operation, opts) do
       policy = Keyword.fetch!(opts, :policy)
-      send(opts[:pid], {:optimized_key_manager, :rewrap_dek, policy, operation.bctx.operation})
+
+      send(
+        opts[:pid],
+        {:optimized_key_manager, :rewrap_dek, policy, operation.blob_context.operation}
+      )
 
       {:ok, Map.put(wrapped_dek, "policy", policy)}
     end
