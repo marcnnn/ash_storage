@@ -69,7 +69,7 @@ defmodule AshStorage.BlobIO.Layer do
       "metadata" => metadata
     }
 
-    %{context | layer_metadata: context.layer_metadata ++ [entry]}
+    %{context | layer_metadata: List.insert_at(context.layer_metadata, -1, entry)}
   end
 
   @doc "Fetch persisted metadata entries for a layer id."
