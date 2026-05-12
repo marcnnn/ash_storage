@@ -112,15 +112,10 @@ defmodule AshStorage.BlobIO.Encryption do
        when is_list(layer_opts) do
     layer_id = EncryptionLayer.layer_id(layer_opts)
 
-    layer_metadata
-    |> Enum.with_index()
-    |> Enum.flat_map(fn {metadata_entry, index} ->
-      if entry_layer_id(metadata_entry) == layer_id do
-        [{layer_id, layer_opts, metadata_entry, index}]
-      else
-        []
-      end
-    end)
+    for {metadata_entry, index} <- Enum.with_index(layer_metadata),
+        entry_layer_id(metadata_entry) == layer_id do
+      {layer_id, layer_opts, metadata_entry, index}
+    end
   end
 
   defp encryption_layer_candidates(EncryptionLayer, layer_metadata) do
