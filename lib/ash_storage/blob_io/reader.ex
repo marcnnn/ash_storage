@@ -22,7 +22,7 @@ defmodule AshStorage.BlobIO.Reader do
     """
 
     defstruct [
-      :bctx,
+      :blob_context,
       :blob,
       :key,
       :data,
@@ -30,13 +30,13 @@ defmodule AshStorage.BlobIO.Reader do
       :service_ctx,
       layer_metadata: [],
       layers: [],
-      opts: [],
+      call_opts: [],
       service_opts: []
     ]
 
     @typedoc "Mutable operation payload for logical blob reads."
     @type t :: %__MODULE__{
-            bctx: BlobContext.t(),
+            blob_context: BlobContext.t(),
             blob: struct() | nil,
             key: String.t(),
             data: binary() | nil,
@@ -44,7 +44,7 @@ defmodule AshStorage.BlobIO.Reader do
             service_ctx: Service.Context.t(),
             layer_metadata: [map()],
             layers: [AshStorage.BlobIO.Layer.spec()],
-            opts: keyword(),
+            call_opts: keyword(),
             service_opts: keyword()
           }
   end
@@ -64,10 +64,10 @@ defmodule AshStorage.BlobIO.Reader do
     with {:ok, layers} <- Support.layers_for_read(bctx, opts, layer_metadata) do
       operation =
         %Operation{
-          bctx: bctx,
+          blob_context: bctx,
           blob: blob,
           key: blob.key,
-          opts: opts,
+          call_opts: opts,
           service_mod: blob.service_name,
           service_opts: service_opts,
           layer_metadata: layer_metadata,
@@ -92,9 +92,9 @@ defmodule AshStorage.BlobIO.Reader do
       when is_binary(key) and is_list(service_opts) and is_list(opts) do
     operation =
       %Operation{
-        bctx: bctx,
+        blob_context: bctx,
         key: key,
-        opts: opts,
+        call_opts: opts,
         service_mod: service_mod,
         service_opts: service_opts,
         layers: Support.layers_for(bctx, opts)

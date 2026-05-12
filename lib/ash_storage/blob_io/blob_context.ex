@@ -7,8 +7,9 @@ defmodule AshStorage.BlobIO.BlobContext do
   that may involve records, attachment rows, variants, analyzers, staging, or
   other state that does not belong on the service adapter boundary.
 
-  BlobIO operation structs carry a `BlobContext` as `bctx`; layers can inspect
-  that context without requiring every phase to grow another set of fields.
+  BlobIO operation structs carry a `BlobContext` as `blob_context`; layers can
+  inspect that context without requiring every phase to grow another set of
+  fields.
   """
 
   alias AshStorage.Service

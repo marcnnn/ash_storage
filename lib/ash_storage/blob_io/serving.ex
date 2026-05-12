@@ -32,7 +32,7 @@ defmodule AshStorage.BlobIO.Serving do
     """
 
     defstruct [
-      :bctx,
+      :blob_context,
       :blob,
       :key,
       :service_mod,
@@ -40,13 +40,13 @@ defmodule AshStorage.BlobIO.Serving do
       :strategy,
       layer_metadata: [],
       layers: [],
-      opts: [],
+      call_opts: [],
       service_opts: []
     ]
 
     @typedoc "Mutable operation payload for serving-strategy selection."
     @type t :: %__MODULE__{
-            bctx: BlobContext.t(),
+            blob_context: BlobContext.t(),
             blob: struct(),
             key: String.t(),
             service_mod: module() | nil,
@@ -54,7 +54,7 @@ defmodule AshStorage.BlobIO.Serving do
             strategy: term(),
             layer_metadata: [map()],
             layers: [AshStorage.BlobIO.Layer.spec()],
-            opts: keyword(),
+            call_opts: keyword(),
             service_opts: keyword()
           }
   end
@@ -75,10 +75,10 @@ defmodule AshStorage.BlobIO.Serving do
 
     operation =
       %Operation{
-        bctx: bctx,
+        blob_context: bctx,
         blob: blob,
         key: blob.key,
-        opts: opts,
+        call_opts: opts,
         service_mod: service_mod,
         service_opts: service_opts,
         layer_metadata: layer_metadata,
@@ -120,7 +120,7 @@ defmodule AshStorage.BlobIO.Serving do
   # Pick the built-in strategy after layers have had a chance to alter the
   # operation. Unknown modes intentionally collapse to `:not_servable`.
   defp default_strategy(%Operation{} = operation) do
-    case serving_mode(operation.opts) do
+    case serving_mode(operation.call_opts) do
       :service_url -> service_url_strategy(operation)
       :proxy -> proxy_url_strategy(operation)
       _other -> :not_servable
@@ -138,12 +138,12 @@ defmodule AshStorage.BlobIO.Serving do
   # Proxy URLs are pure app URLs. They can be used even when the underlying
   # service cannot provide a public URL, as long as a base URL is configured.
   defp proxy_url_strategy(%Operation{} = operation) do
-    case Keyword.fetch(operation.opts, :proxy_base_url) do
+    case Keyword.fetch(operation.call_opts, :proxy_base_url) do
       {:ok, base_url} when is_binary(base_url) ->
         url =
           base_url
           |> proxy_url(operation.key)
-          |> maybe_sign_proxy_url(operation.key, operation.opts)
+          |> maybe_sign_proxy_url(operation.key, operation.call_opts)
 
         {:proxy_url, url}
 

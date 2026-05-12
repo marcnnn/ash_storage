@@ -16,7 +16,7 @@ defmodule AshStorage.BlobIOTest do
 
     @impl true
     def write(write, opts) do
-      send(opts[:pid], {:layer, :write, write.data, write.bctx.operation})
+      send(opts[:pid], {:layer, :write, write.data, write.blob_context.operation})
 
       {:ok,
        write
@@ -75,8 +75,8 @@ defmodule AshStorage.BlobIOTest do
       {:ok,
        %{
          serving
-         | opts:
-             Keyword.merge(serving.opts,
+         | call_opts:
+             Keyword.merge(serving.call_opts,
                serve: :proxy,
                proxy_base_url: opts[:proxy_base_url]
              )

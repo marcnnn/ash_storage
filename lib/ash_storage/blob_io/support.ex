@@ -27,12 +27,12 @@ defmodule AshStorage.BlobIO.Support do
   @doc """
   Rebuild the service context for an operation from its current BlobIO context.
 
-  Layers may adjust `bctx` or `service_opts`, so phases call this before and
-  after running layers to keep the service adapter boundary in sync.
+  Layers may adjust `blob_context` or `service_opts`, so phases call this
+  before and after running layers to keep the service adapter boundary in sync.
   """
-  def put_service_context(%{bctx: %BlobContext{}, service_opts: service_opts} = operation) do
+  def put_service_context(%{blob_context: %BlobContext{}, service_opts: service_opts} = operation) do
     service_ctx =
-      operation.bctx
+      operation.blob_context
       |> BlobContext.to_service_context(service_opts)
       |> maybe_put_expected_md5(operation)
 

@@ -19,12 +19,12 @@ defmodule AshStorage.BlobIO.Writer do
     Phase-local state passed through write layers.
 
     `data` starts as logical bytes and may be transformed before upload.
-    `metadata`, `blob_attrs`, and `layer_metadata` contribute to the created
-    blob record.
+    `blob_metadata`, `blob_attrs`, and `layer_metadata` contribute to the
+    created blob record.
     """
 
     defstruct [
-      :bctx,
+      :blob_context,
       :input,
       :data,
       :key,
@@ -38,17 +38,16 @@ defmodule AshStorage.BlobIO.Writer do
       action: :create,
       ash_opts: [],
       blob_attrs: %{},
+      blob_metadata: %{},
       layer_metadata: [],
       layers: [],
-      metadata: %{},
-      opts: [],
-      service_attrs: %{},
+      call_opts: [],
       service_opts: []
     ]
 
     @typedoc "Mutable operation payload for logical blob writes."
     @type t :: %__MODULE__{
-            bctx: BlobContext.t(),
+            blob_context: BlobContext.t(),
             input: term(),
             data: binary(),
             key: String.t(),
@@ -62,11 +61,10 @@ defmodule AshStorage.BlobIO.Writer do
             action: atom(),
             ash_opts: keyword(),
             blob_attrs: map(),
+            blob_metadata: map(),
             layer_metadata: [map()],
             layers: [AshStorage.BlobIO.Layer.spec()],
-            metadata: map(),
-            opts: keyword(),
-            service_attrs: map(),
+            call_opts: keyword(),
             service_opts: keyword()
           }
   end
@@ -81,17 +79,17 @@ defmodule AshStorage.BlobIO.Writer do
     with {:ok, {service_mod, service_opts}} <- Support.resolve_service(bctx, opts) do
       operation =
         %Operation{
-          bctx: bctx,
+          blob_context: bctx,
           input: input,
           data: Support.input_to_binary(input),
           key: Keyword.get_lazy(opts, :key, &AshStorage.generate_key/0),
           filename: Keyword.fetch!(opts, :filename),
           content_type: Keyword.get(opts, :content_type, "application/octet-stream"),
-          metadata: Keyword.get(opts, :metadata, %{}),
+          blob_metadata: Keyword.get(opts, :metadata, %{}),
           action: Keyword.get(opts, :action, :create),
           ash_opts: Keyword.get(opts, :ash_opts, []),
           blob_attrs: Keyword.get(opts, :blob_attrs, %{}),
-          opts: opts,
+          call_opts: opts,
           service_mod: service_mod,
           service_opts: service_opts,
           layers: Support.layers_for(bctx, opts)
@@ -109,7 +107,7 @@ defmodule AshStorage.BlobIO.Writer do
                  operation.service_ctx
                )
              ) do
-        blob_resource = Info.storage_blob_resource!(operation.bctx.resource)
+        blob_resource = Info.storage_blob_resource!(operation.blob_context.resource)
 
         blob_attrs =
           %{
@@ -121,7 +119,8 @@ defmodule AshStorage.BlobIO.Writer do
             service_name: operation.service_mod,
             service_opts:
               Support.persistable_service_opts(operation.service_mod, operation.service_opts),
-            metadata: Support.put_layer_metadata(operation.metadata, operation.layer_metadata)
+            metadata:
+              Support.put_layer_metadata(operation.blob_metadata, operation.layer_metadata)
           }
           |> Map.merge(operation.blob_attrs)
           |> Map.merge(service_attrs)
