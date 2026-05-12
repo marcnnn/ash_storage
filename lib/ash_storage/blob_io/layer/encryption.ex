@@ -47,6 +47,7 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
   alias AshStorage.BlobIO.DirectUploads
   alias AshStorage.BlobIO.Encryption.RewrapOperation
   alias AshStorage.BlobIO.Layer
+  alias AshStorage.BlobIO.Operation.{BlobDraft, ServiceState}
   alias AshStorage.BlobIO.Reader
   alias AshStorage.BlobIO.Serving
   alias AshStorage.BlobIO.Writer
@@ -238,6 +239,8 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
     read = %Reader.Operation{
       blob_context: operation.blob_context,
       blob: operation.blob,
+      key: operation.blob.key,
+      service: %ServiceState{mod: operation.blob.service_name},
       layer_metadata: operation.layer_metadata,
       call_opts: operation.call_opts
     }
@@ -245,6 +248,8 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
     write = %Writer.Operation{
       blob_context: operation.blob_context,
       blob: operation.blob,
+      draft: blob_draft(operation.blob),
+      service: %ServiceState{mod: operation.blob.service_name},
       layer_metadata: operation.layer_metadata,
       call_opts: operation.call_opts
     }
@@ -252,6 +257,17 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
     with {:ok, dek} <- unwrap_dek(key_manager, wrapped_dek, read, opts) do
       wrap_dek(key_manager, dek, write, opts)
     end
+  end
+
+  defp blob_draft(blob) do
+    %BlobDraft{
+      key: blob.key,
+      filename: blob.filename,
+      content_type: blob.content_type,
+      checksum: blob.checksum,
+      byte_size: blob.byte_size,
+      metadata: blob.metadata || %{}
+    }
   end
 
   defp normalize_wrapped_dek({:ok, wrapped_dek}, _key_manager) when is_map(wrapped_dek) do
