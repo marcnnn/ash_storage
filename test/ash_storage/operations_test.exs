@@ -14,6 +14,12 @@ defmodule AshStorage.OperationsTest do
     |> Ash.create!()
   end
 
+  defp create_path_post!(title \\ "path-test") do
+    AshStorage.Test.PathPost
+    |> Ash.Changeset.for_create(:create, %{title: title})
+    |> Ash.create!()
+  end
+
   describe "attach/4" do
     test "uploads file and creates blob + attachment" do
       post = create_post!()
@@ -109,6 +115,44 @@ defmodule AshStorage.OperationsTest do
         )
 
       assert blob.metadata == %{"width" => 100, "height" => 200}
+    end
+
+    test "uses configured attachment path function as the blob key" do
+      post = create_path_post!("custom-key")
+
+      assert {:ok, %{blob: blob}} =
+               Operations.attach(post, :avatar, "image data",
+                 filename: "avatar.jpg",
+                 content_type: "image/jpeg",
+                 actor: %{org_id: "org-1"}
+               )
+
+      assert String.starts_with?(blob.key, "avatars/org-1/custom-key/")
+      assert AshStorage.Service.Test.exists?(blob.key)
+      assert {:ok, "image data"} = AshStorage.Service.Test.download(blob.key, [])
+    end
+
+    test "uses configured literal attachment path as the blob key" do
+      post = create_path_post!()
+
+      assert {:ok, %{blob: blob}} =
+               Operations.attach(post, :static_asset, "asset data", filename: "fixed.txt")
+
+      assert blob.key == "static/assets/fixed.txt"
+      assert {:ok, "asset data"} = AshStorage.Service.Test.download(blob.key, [])
+    end
+
+    test "uses configured attachment path MFA as the blob key" do
+      post = create_path_post!("mfa-key")
+
+      assert {:ok, %{blob: blob}} =
+               Operations.attach(post, :mfa_avatar, "image data",
+                 filename: "avatar.jpg",
+                 actor: %{org_id: "org-3"}
+               )
+
+      assert String.starts_with?(blob.key, "mfa_avatars/org-3/mfa-key/")
+      assert {:ok, "image data"} = AshStorage.Service.Test.download(blob.key, [])
     end
 
     test "handles iodata input" do

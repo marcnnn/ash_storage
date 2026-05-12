@@ -4,6 +4,7 @@ defmodule AshStorage.Test.Domain do
 
   resources do
     resource AshStorage.Test.Post
+    resource AshStorage.Test.PathPost
     resource AshStorage.Test.Comment
     resource AshStorage.Test.Blob
     resource AshStorage.Test.Attachment

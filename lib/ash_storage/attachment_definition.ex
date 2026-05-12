@@ -5,6 +5,7 @@ defmodule AshStorage.AttachmentDefinition do
     :type,
     :service,
     :layers,
+    :path,
     :dependent,
     :sort,
     :__spark_metadata__,
@@ -29,6 +30,12 @@ defmodule AshStorage.AttachmentDefinition do
       doc: "BlobIO layers applied to this attachment after any resource-level storage layers.",
       default: []
     ],
+    path: [
+      type: {:or, [:string, {:fun, 0}, {:fun, 1}, {:fun, 2}, :mfa]},
+      doc:
+        "The storage key/path to use for new blobs. Functions receive the `AshStorage.BlobIO.BlobContext`, and arity-2 functions also receive the caller source such as the changeset. MFA tuples receive the same contextual arguments before their configured extra arguments.",
+      required: false
+    ],
     dependent: [
       type: {:one_of, [:purge, :detach, false]},
       doc:
@@ -40,6 +47,61 @@ defmodule AshStorage.AttachmentDefinition do
   @doc false
   def normalize_analyzers(analyzer_defs) do
     Enum.map(analyzer_defs, &AshStorage.AnalyzerDefinition.normalize/1)
+  end
+
+  @doc false
+  def storage_key(%__MODULE__{path: nil}, _bctx, _source), do: {:ok, AshStorage.generate_key()}
+
+  def storage_key(%__MODULE__{path: path}, _bctx, _source) when is_binary(path) do
+    validate_storage_key(path)
+  end
+
+  def storage_key(%__MODULE__{path: {mod, fun, args}}, bctx, source)
+      when is_atom(mod) and is_atom(fun) and is_list(args) do
+    with {:ok, call_args} <- mfa_call_args(mod, fun, args, bctx, source) do
+      mod
+      |> apply(fun, call_args)
+      |> validate_storage_key()
+    end
+  end
+
+  def storage_key(%__MODULE__{path: path}, bctx, source) when is_function(path, 2) do
+    path
+    |> then(& &1.(bctx, source))
+    |> validate_storage_key()
+  end
+
+  def storage_key(%__MODULE__{path: path}, bctx, _source) when is_function(path, 1) do
+    path
+    |> then(& &1.(bctx))
+    |> validate_storage_key()
+  end
+
+  def storage_key(%__MODULE__{path: path}, _bctx, _source) when is_function(path, 0) do
+    path
+    |> then(& &1.())
+    |> validate_storage_key()
+  end
+
+  defp validate_storage_key(path) when is_binary(path) and path != "", do: {:ok, path}
+
+  defp validate_storage_key(_path) do
+    {:error, "attachment path must resolve to a non-empty string"}
+  end
+
+  defp mfa_call_args(mod, fun, args, bctx, source) do
+    case Code.ensure_loaded(mod) do
+      {:module, ^mod} ->
+        cond do
+          function_exported?(mod, fun, length(args) + 2) -> {:ok, [bctx, source | args]}
+          function_exported?(mod, fun, length(args) + 1) -> {:ok, [bctx | args]}
+          function_exported?(mod, fun, length(args)) -> {:ok, args}
+          true -> {:error, "attachment path MFA does not reference an exported function"}
+        end
+
+      _ ->
+        {:error, "attachment path MFA module could not be loaded"}
+    end
   end
 
   def has_one_schema, do: @shared_schema

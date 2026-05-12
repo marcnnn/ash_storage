@@ -5,6 +5,7 @@ defmodule AshStorage.Changes.Attach do
   require Ash.Query
 
   alias AshStorage.AnalyzerMetadata
+  alias AshStorage.AttachmentDefinition
   alias AshStorage.BlobIO
   alias AshStorage.Info
 
@@ -91,8 +92,10 @@ defmodule AshStorage.Changes.Attach do
 
       service_ctx = BlobIO.BlobContext.to_service_context(bctx, service_opts)
 
-      with {:ok, blob} <-
+      with {:ok, key} <- AttachmentDefinition.storage_key(attachment_def, bctx, changeset),
+           {:ok, blob} <-
              upload_and_create_blob(bctx, service_mod, service_opts, io, context_opts,
+               key: key,
                filename: filename,
                content_type: content_type,
                metadata: metadata

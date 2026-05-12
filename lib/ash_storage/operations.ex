@@ -16,6 +16,7 @@ defmodule AshStorage.Operations do
   require Ash.Query
 
   alias AshStorage.AnalyzerMetadata
+  alias AshStorage.AttachmentDefinition
   alias AshStorage.BlobIO
   alias AshStorage.BlobIO.Support, as: BlobIOSupport
   alias AshStorage.Info
@@ -84,7 +85,14 @@ defmodule AshStorage.Operations do
           operation: :direct_upload
         )
 
-      BlobIO.prepare_direct_upload(bctx, Keyword.put(arg_opts, :ash_opts, action_opts))
+      with {:ok, key} <- AttachmentDefinition.storage_key(attachment_def, bctx, arg_opts) do
+        bctx
+        |> BlobIO.prepare_direct_upload(
+          arg_opts
+          |> Keyword.put(:key, key)
+          |> Keyword.put(:ash_opts, action_opts)
+        )
+      end
     end
   end
 

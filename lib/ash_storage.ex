@@ -23,7 +23,11 @@ defmodule AshStorage do
             analyzer {MyApp.ImageDimensions, format: :png}, analyze: :oban
           end
 
-          has_many_attached :documents
+          has_many_attached :documents do
+            path fn _ctx, changeset ->
+              "documents/\#{changeset.data.id}/\#{AshStorage.generate_key()}"
+            end
+          end
         end
       end
 
@@ -80,6 +84,8 @@ defmodule AshStorage do
     examples: [
       "has_one_attached :avatar",
       ~s(has_one_attached :cover_image, service: {AshStorage.Service.Disk, root: "priv/storage"}),
+      ~S|has_one_attached :avatar, path: fn ctx, _changeset -> "avatars/#{ctx.actor.org_id}/#{AshStorage.generate_key()}" end|,
+      ~S|has_one_attached :avatar, path: {MyApp.StoragePaths, :avatar, []}|,
       "has_one_attached :document, layers: [{MyApp.Storage.Encrypt, key: :documents}]"
     ],
     schema: AttachmentDefinition.has_one_schema(),
@@ -97,7 +103,8 @@ defmodule AshStorage do
     describe: "Declares a collection of file attachments on this resource.",
     examples: [
       "has_many_attached :documents",
-      "has_many_attached :photos, dependent: :detach"
+      "has_many_attached :photos, dependent: :detach",
+      ~S|has_many_attached :documents, path: fn _ctx -> "documents/#{AshStorage.generate_key()}" end|
     ],
     schema: AttachmentDefinition.has_many_schema(),
     target: AttachmentDefinition,

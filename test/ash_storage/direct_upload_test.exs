@@ -42,6 +42,28 @@ defmodule AshStorage.DirectUploadTest do
       refute result1.blob.key == result2.blob.key
     end
 
+    test "uses configured attachment path function as the pending blob key" do
+      {:ok, result} =
+        Operations.prepare_direct_upload(AshStorage.Test.PathPost, :documents,
+          filename: "doc.pdf",
+          actor: %{org_id: "org-2"}
+        )
+
+      assert String.starts_with?(result.blob.key, "documents/org-2/")
+      assert result.url =~ result.blob.key
+    end
+
+    test "uses configured attachment path MFA as the pending blob key" do
+      {:ok, result} =
+        Operations.prepare_direct_upload(AshStorage.Test.PathPost, :mfa_documents,
+          filename: "doc.pdf",
+          actor: %{org_id: "org-4"}
+        )
+
+      assert String.starts_with?(result.blob.key, "mfa_documents/org-4/")
+      assert result.url =~ result.blob.key
+    end
+
     test "stores metadata on blob" do
       {:ok, result} =
         Operations.prepare_direct_upload(AshStorage.Test.Post, :cover_image,
