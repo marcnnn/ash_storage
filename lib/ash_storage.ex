@@ -71,7 +71,8 @@ defmodule AshStorage do
     examples: [
       "variant :thumbnail, {MyApp.ImageResize, width: 200, height: 200}",
       "variant :hero, {MyApp.ImageResize, width: 1200, format: :jpg}, generate: :eager",
-      "variant :pdf_preview, MyApp.PdfThumbnail, generate: :oban"
+      "variant :pdf_preview, MyApp.PdfThumbnail, generate: :oban",
+      "variant :small_preview, MyApp.Thumbnail, generate: :oban, group: :previews, order: 1"
     ],
     schema: VariantDefinition.schema(),
     target: VariantDefinition

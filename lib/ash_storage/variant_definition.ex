@@ -4,6 +4,8 @@ defmodule AshStorage.VariantDefinition do
     :name,
     :module,
     :generate,
+    :group,
+    :order,
     :__spark_metadata__
   ]
 
@@ -24,6 +26,18 @@ defmodule AshStorage.VariantDefinition do
       doc:
         "When to generate this variant. `:on_demand` generates on first URL request, `:eager` during attach, `:oban` via background job.",
       default: :on_demand
+    ],
+    group: [
+      type: {:or, [:atom, nil]},
+      doc:
+        "Co-locates this Oban variant with other variants in the same group so they run serially in one job.",
+      default: nil
+    ],
+    order: [
+      type: :integer,
+      doc:
+        "Dispatch tier for Oban variants. Lower orders run before higher orders; variants and groups at the same order run in parallel.",
+      default: 0
     ]
   ]
 
@@ -41,6 +55,9 @@ defmodule AshStorage.VariantDefinition do
 
   @doc """
   Compute a digest of the variant definition for cache invalidation.
+
+  Scheduling fields such as `group` and `order` do not affect the generated
+  bytes, so they are intentionally excluded from the digest.
   """
   def digest(%__MODULE__{} = defn) do
     {mod, opts} = normalize(defn)
