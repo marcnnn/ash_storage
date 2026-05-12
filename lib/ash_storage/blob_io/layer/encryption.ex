@@ -30,10 +30,9 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
   configuration without making existing blobs unreadable.
 
   Because reads need the wrapped DEK from blob metadata, key-only reads through
-  `AshStorage.BlobIO.read_key/4` cannot decrypt this layer unless a future
-  caller supplies persisted layer metadata. Use `AshStorage.BlobIO.read/3`, or
-  point `:proxy_base_url` at an application route that resolves the blob and
-  reads through BlobIO.
+  `AshStorage.BlobIO.read_key/4` cannot decrypt this layer. Use
+  `AshStorage.BlobIO.read/3`, or point `:proxy_base_url` at an application route
+  that resolves the blob and reads through BlobIO.
 
   Direct uploads are not supported by this layer because server-side encryption
   requires the server to see the bytes before they reach storage.

@@ -1,17 +1,16 @@
 # Layers
 
-Layers are optional modules that participate in AshStorage's logical file IO
-path. They are implemented through BlobIO and sit above storage services:
-services still upload, download, delete, prepare direct uploads, and generate
-service URLs, while layers can transform bytes, add durable per-blob metadata,
-or adjust serving policy before the service is called.
+Layers are optional modules in AshStorage's logical file IO path. They are
+implemented through BlobIO and run above storage services: services still
+upload, download, delete, prepare direct uploads, and generate service URLs,
+while layers can transform bytes, persist per-blob metadata, or adjust serving
+policy before the service is called.
 
-Use a layer when a concern must consistently apply across more than one IO
-entry point. If the behavior only derives another file, use a variant. If it
-only inspects an accepted file, use an analyzer. If it only changes one storage
-adapter's bucket, headers, or credentials, keep it in service configuration or
-a custom service. Layers are for ordered logical blob behavior that needs blob
-context and may need durable metadata to read the blob later.
+Use a layer when a concern must apply consistently across more than one IO
+entry point and may need blob context or durable metadata. Use a variant for
+derived files, an analyzer for accepted-file inspection, and service
+configuration or a custom service for adapter-specific buckets, headers, or
+credentials.
 
 See [BlobIO](blob-io.md) for the broader architecture and rolling-deploy
 guidance. See [Encryption](encryption.md) for the bundled encryption layer and
@@ -39,9 +38,8 @@ end
 ```
 
 Resource-level layers apply first and attachment-level layers apply second.
-Operation-level layers are explicit handoffs and should be uncommon; they are
-useful for routes or workers that have already resolved the correct layer chain
-outside of the DSL.
+Operation-level layers are explicit handoffs for routes or workers that have
+already resolved the correct layer chain outside of the DSL.
 
 ## Durable metadata
 
@@ -51,7 +49,7 @@ durable layer metadata are persisted. Runtime modules, key-manager modules,
 vault modules, plaintext keys, raw secrets, credentials, and policy modules
 stay in runtime configuration.
 
-Each metadata entry identifies the durable layer application, not merely the
+Each metadata entry identifies the durable layer identity, not just the
 module currently configured to implement it:
 
 ```elixir
@@ -71,11 +69,10 @@ applications rename modules, change default options, rotate key-manager policy,
 or split resource-level and attachment-level configuration without making older
 blobs unreadable.
 
-Use version values only for metadata contracts that need long-lived stability.
-Layer metadata and encryption envelopes qualify because blobs may be read long
-after deployment defaults have changed. Short-lived job handoff maps and
-analyzer source context usually should evolve through optional fields until
-they become independently durable formats.
+Use version values for metadata contracts that must survive deployments, such
+as layer metadata and encryption envelopes. Short-lived job or call handoff
+maps should usually evolve through optional fields unless they become durable
+formats.
 
 ## Ordering
 
@@ -116,8 +113,8 @@ forward "/storage", AshStorage.Plug.Proxy,
 ```
 
 The proxy resolves the blob by key, uses the blob's stored service metadata,
-and reads through the attachment's BlobIO layer configuration. This is the
-right shape for layers that need persisted blob metadata, such as encryption.
+and reads through the attachment's BlobIO layer configuration. Use this shape
+for layers that need persisted blob metadata, such as encryption.
 
 If a proxy route does not map cleanly to a single attachment, configure
 `:blob_resource` and pass the resolved `:layers` explicitly.
@@ -155,14 +152,13 @@ privileged server worker later writes the canonical blob through BlobIO.
 - **Tenant or domain namespace:** derive object key namespaces or service
   options from resource context when that behavior must be consistent across
   attachments and services.
-- **Access audit hooks:** record read/write/serve decisions. Rich audit may
-  eventually need after-operation callbacks, so do not assume every audit
-  concern fits the current layer callbacks.
+- **Access audit hooks:** record read, write, direct-upload, or serving
+  decisions when those decisions happen inside the BlobIO path.
 
 Some storage concerns should remain outside layers. Watermarks, previews,
 redactions, thumbnails, transcodes, and document normalization usually produce
 new blobs and fit variants or application-owned jobs. Malware scanning, OCR,
 and classification usually inspect an accepted blob and fit analyzers or
-background jobs. Retention and legal hold may belong in resource policies or
-service-specific object-lock configuration unless they must participate in the
-logical BlobIO path.
+background jobs. Retention and legal hold usually belong in resource policies
+or service-specific object-lock configuration unless they must participate in
+the logical BlobIO path.

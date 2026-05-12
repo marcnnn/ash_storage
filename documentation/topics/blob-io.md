@@ -1,22 +1,22 @@
 # BlobIO
 
 BlobIO is AshStorage's logical IO boundary between resources/attachments and
-storage services. It moves file reads, writes, direct-upload preparation, URL
-generation, proxy serving, variants, analyzers, and Oban work through a shared
-context-aware path instead of letting each caller talk to services with its own
-local state shape. That shared path adds `AshStorage.BlobIO.BlobContext`,
-phase-specific operation structs, ordered layers, persisted layer metadata,
-blob-aware proxy reads, and envelope encryption with pluggable key management.
-Unlayered blobs continue to read and write normally; byte-transforming layers
-should be enabled only after all web and worker nodes are running
-BlobIO-capable code.
+storage services. Reads, writes, direct-upload preparation, URL generation,
+proxy serving, variants, analyzers, and Oban work all pass through the same
+context-aware path instead of each caller reaching into services with its own
+state shape.
+
+The boundary adds `AshStorage.BlobIO.BlobContext`, phase-specific operation
+structs, ordered layers, persisted layer metadata, blob-aware proxy reads, and
+envelope encryption with pluggable key management. Unlayered blobs keep their
+current behavior; enable byte-transforming layers only after all web and worker
+nodes run BlobIO-capable code.
 
 ## Rolling deploy note
 
-Deploy BlobIO-capable code everywhere before enabling byte-transforming layers
-on any resource or attachment. The dormant library upgrade can read old blobs
-and old nodes can continue to read blobs written without layers, but enabling a
-layer such as encryption changes the stored byte representation.
+Deploy BlobIO-capable code everywhere before enabling byte-transforming layers.
+Upgrading the library does not change unlayered blobs, but a layer such as
+encryption changes the stored byte representation.
 
 Every web node, proxy route, direct-upload path, variant generator, analyzer,
 and Oban worker that may touch newly layered blobs must use BlobIO-aware
@@ -29,9 +29,8 @@ read/write paths before those layers are enabled.
 `AshStorage.BlobIO` now centralizes logical reads, writes, direct-upload
 preparation, and URL generation. Storage services still own the adapter work:
 upload, download, delete, direct-upload instructions, and service URLs. BlobIO
-owns the application-facing context around those calls so shared behavior does
-not need to be duplicated in changes, calculations, variants, analyzers,
-plugs, and background workers.
+owns the context around those calls so shared behavior does not need to be
+duplicated in changes, calculations, variants, analyzers, plugs, and workers.
 
 ### Blob context and phase operations
 
@@ -76,17 +75,17 @@ bytes.
 
 ### Application Oban jobs
 
-Application-owned Oban jobs should use BlobIO as the public storage boundary
-when they process AshStorage blobs. The job payload should carry durable
-identity, such as a blob id, resource module or known worker type, attachment
-name, tenant, and application-specific output/finalization data. The worker can
-then load the blob, recover the attachment definition, build a
-`AshStorage.BlobIO.BlobContext`, and call `AshStorage.BlobIO.read/3`.
+Application-owned Oban jobs that process AshStorage blobs should treat BlobIO
+as the storage boundary. Payloads should carry durable identity, such as a blob
+id, resource module or known worker type, attachment name, tenant, and
+application-specific output/finalization data. The worker loads the blob,
+recovers the attachment definition, builds an `AshStorage.BlobIO.BlobContext`,
+and calls `AshStorage.BlobIO.read/3`.
 
-If the job creates stored output, write the new logical bytes through
+If the job creates stored output, write logical bytes through
 `AshStorage.BlobIO.write/3` with a target `BlobContext`, then finalize the
-domain relationship through the application's own Ash action or workflow.
-Avoid passing storage keys, raw service options, plaintext DEKs, or large byte
+domain relationship through the application's Ash action or workflow. Avoid
+passing storage keys, raw service options, plaintext DEKs, or large byte
 payloads as the primary Oban interface.
 
 ### Envelope encryption
@@ -102,12 +101,11 @@ See [Encryption](encryption.md).
 
 ## What this enables
 
-BlobIO is useful when a storage concern needs the same answer across several
-entry points: attachment changes, URL calculations, proxy routes, direct-upload
+BlobIO is useful when a storage concern needs one answer across several entry
+points: attachment changes, URL calculations, proxy routes, direct-upload
 preparation, variants, analyzers, and Oban jobs. Putting those concerns in the
-storage utility avoids purpose-specific application helpers that protect one
-path while leaving another path to read raw bytes, expose a direct URL, or lose
-per-blob metadata.
+storage utility avoids application helpers that protect one path while another
+path reads raw bytes, exposes a direct URL, or loses per-blob metadata.
 
 Practical examples include:
 

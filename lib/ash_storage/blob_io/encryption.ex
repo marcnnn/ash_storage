@@ -10,8 +10,7 @@ defmodule AshStorage.BlobIO.Encryption do
 
   `rewrap/3` updates the persisted wrapped DEK metadata for an encrypted blob
   without downloading, decrypting, or re-uploading the blob bytes. This is useful
-  for key rotation, recipient/key-policy changes, and promoting provisional
-  keying rules to final rules.
+  for key rotation and recipient/key-policy changes.
 
   Rewrap only changes the envelope metadata. It is not a full re-encryption. If
   the ciphertext, algorithm, IV, tag, AAD, or DEK itself must change, write a new

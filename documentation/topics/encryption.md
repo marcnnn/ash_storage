@@ -1,13 +1,13 @@
 # Encryption
 
-Encryption is implemented as a BlobIO layer:
-`AshStorage.BlobIO.Layer.Encryption`. It envelope-encrypts blob bytes before
-they reach the storage service and decrypts them after download. The layer owns
-the common byte mechanics: generate a random data encryption key (DEK), encrypt
-logical bytes with AES-256-GCM, persist IV/tag/envelope metadata, and use that
-metadata on read. Key management is deliberately separate so applications can
-reuse the same blob encryption layer with Cloak, KMS, tenant-selected KEKs,
-recipient wrapping, or their own key hierarchy.
+The encryption layer, `AshStorage.BlobIO.Layer.Encryption`, envelope-encrypts
+logical bytes before upload and decrypts service bytes after download. It
+generates a random data encryption key (DEK), encrypts with AES-256-GCM,
+persists IV/tag/envelope metadata, and uses that metadata on read.
+
+Key management is deliberately separate: key managers wrap and unwrap DEKs so
+applications can use Cloak, KMS, tenant-selected KEKs, recipient wrapping, or
+their own key hierarchy without changing the blob encryption layer.
 
 See [Layers](layers.md) for the generic layer model.
 
@@ -100,18 +100,17 @@ defmodule MyApp.DocumentKeyManager do
 end
 ```
 
-The encryption layer passes the phase operation to the key manager. Applications
-can inspect `operation.blob_context.resource`,
+The encryption layer passes the current phase operation to the key manager.
+Applications can inspect `operation.blob_context.resource`,
 `operation.blob_context.attachment`, `operation.blob_context.actor`,
 `operation.blob_context.tenant`, or other context when deciding how to wrap or
 unwrap the DEK.
 
 ## Rewrapping envelope metadata
 
-Some key-policy changes should not rewrite blob bytes. Key rotation,
-recipient-sharing changes, and promotion from provisional upload handling to
-final handling can often keep the same ciphertext and DEK while changing how
-that DEK is protected.
+Some key-policy changes should not rewrite blob bytes. Key rotation and
+recipient-sharing changes can often keep the same ciphertext and DEK while
+changing how that DEK is protected.
 
 Use `AshStorage.BlobIO.Encryption.rewrap/3` for that case:
 
