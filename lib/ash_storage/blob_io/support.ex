@@ -17,6 +17,7 @@ defmodule AshStorage.BlobIO.Support do
 
   alias AshStorage.BlobIO.BlobContext
   alias AshStorage.BlobIO.Layers
+  alias AshStorage.BlobIO.Operation.ServiceState
   alias AshStorage.Info
   alias AshStorage.Service.Context
 
@@ -27,16 +28,18 @@ defmodule AshStorage.BlobIO.Support do
   @doc """
   Rebuild the service context for an operation from its current BlobIO context.
 
-  Layers may adjust `blob_context` or `service_opts`, so phases call this
+  Layers may adjust `blob_context` or `service.opts`, so phases call this
   before and after running layers to keep the service adapter boundary in sync.
   """
-  def put_service_context(%{blob_context: %BlobContext{}, service_opts: service_opts} = operation) do
+  def put_service_context(
+        %{blob_context: %BlobContext{}, service: %ServiceState{} = service} = operation
+      ) do
     service_ctx =
       operation.blob_context
-      |> BlobContext.to_service_context(service_opts)
+      |> BlobContext.to_service_context(service.opts)
       |> maybe_put_expected_md5(operation)
 
-    %{operation | service_ctx: service_ctx}
+    %{operation | service: %{service | context: service_ctx}}
   end
 
   @doc """
@@ -177,7 +180,7 @@ defmodule AshStorage.BlobIO.Support do
     Context.put_expected_md5(ctx, expected_md5(operation))
   end
 
-  defp expected_md5(%{checksum: checksum}) when is_binary(checksum) and checksum != "",
+  defp expected_md5(%{draft: %{checksum: checksum}}) when is_binary(checksum) and checksum != "",
     do: checksum
 
   defp expected_md5(%{blob: %{checksum: checksum}}) when is_binary(checksum) and checksum != "",

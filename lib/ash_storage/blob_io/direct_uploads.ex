@@ -10,9 +10,9 @@ defmodule AshStorage.BlobIO.DirectUploads do
 
   alias AshStorage.BlobIO.BlobContext
   alias AshStorage.BlobIO.Layers
+  alias AshStorage.BlobIO.Operation.{BlobDraft, ServiceState}
   alias AshStorage.BlobIO.Support
   alias AshStorage.Info
-  alias AshStorage.Service
 
   defmodule Operation do
     @moduledoc """
@@ -24,37 +24,23 @@ defmodule AshStorage.BlobIO.DirectUploads do
 
     defstruct [
       :blob_context,
-      :key,
-      :filename,
-      :content_type,
-      :checksum,
-      :byte_size,
-      :service_mod,
-      :service_ctx,
+      :draft,
+      :service,
       ash_opts: [],
-      blob_metadata: %{},
       layer_metadata: [],
       layers: [],
-      call_opts: [],
-      service_opts: []
+      call_opts: []
     ]
 
     @typedoc "Mutable operation payload for direct-upload preparation."
     @type t :: %__MODULE__{
             blob_context: BlobContext.t(),
-            key: String.t(),
-            filename: String.t(),
-            content_type: String.t(),
-            checksum: String.t(),
-            byte_size: non_neg_integer(),
-            service_mod: module(),
-            service_ctx: Service.Context.t(),
+            draft: BlobDraft.t(),
+            service: ServiceState.t(),
             ash_opts: keyword(),
-            blob_metadata: map(),
             layer_metadata: [map()],
             layers: [AshStorage.BlobIO.Layer.spec()],
-            call_opts: keyword(),
-            service_opts: keyword()
+            call_opts: keyword()
           }
   end
 
@@ -70,16 +56,17 @@ defmodule AshStorage.BlobIO.DirectUploads do
       operation =
         %Operation{
           blob_context: bctx,
-          key: Keyword.get_lazy(opts, :key, &AshStorage.generate_key/0),
-          filename: Keyword.fetch!(opts, :filename),
-          content_type: Keyword.get(opts, :content_type, "application/octet-stream"),
-          byte_size: Keyword.get(opts, :byte_size, 0),
-          checksum: Keyword.get(opts, :checksum, ""),
-          blob_metadata: Keyword.get(opts, :metadata, %{}),
+          draft: %BlobDraft{
+            key: Keyword.get_lazy(opts, :key, &AshStorage.generate_key/0),
+            filename: Keyword.fetch!(opts, :filename),
+            content_type: Keyword.get(opts, :content_type, "application/octet-stream"),
+            byte_size: Keyword.get(opts, :byte_size, 0),
+            checksum: Keyword.get(opts, :checksum, ""),
+            metadata: Keyword.get(opts, :metadata, %{})
+          },
           ash_opts: Keyword.get(opts, :ash_opts, []),
           call_opts: opts,
-          service_mod: service_mod,
-          service_opts: service_opts,
+          service: ServiceState.new(service_mod, service_opts),
           layers: Support.layers_for(bctx, opts)
         }
         |> Support.put_service_context()
@@ -91,24 +78,24 @@ defmodule AshStorage.BlobIO.DirectUploads do
              Ash.create(
                blob_resource,
                %{
-                 key: operation.key,
-                 filename: operation.filename,
-                 content_type: operation.content_type,
-                 byte_size: operation.byte_size,
-                 checksum: operation.checksum,
-                 service_name: operation.service_mod,
+                 key: operation.draft.key,
+                 filename: operation.draft.filename,
+                 content_type: operation.draft.content_type,
+                 byte_size: operation.draft.byte_size,
+                 checksum: operation.draft.checksum,
+                 service_name: operation.service.mod,
                  service_opts:
                    Support.persistable_service_opts(
-                     operation.service_mod,
-                     operation.service_opts
+                     operation.service.mod,
+                     operation.service.opts
                    ),
                  metadata:
-                   Support.put_layer_metadata(operation.blob_metadata, operation.layer_metadata)
+                   Support.put_layer_metadata(operation.draft.metadata, operation.layer_metadata)
                },
                Keyword.merge(operation.ash_opts, action: :create)
              ),
            {:ok, upload_info} <-
-             operation.service_mod.direct_upload(operation.key, operation.service_ctx) do
+             operation.service.mod.direct_upload(operation.draft.key, operation.service.context) do
         {:ok, Map.put(upload_info, :blob, blob)}
       end
     end

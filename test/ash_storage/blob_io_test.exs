@@ -92,12 +92,17 @@ defmodule AshStorage.BlobIOTest do
 
     @impl true
     def direct_upload(direct_upload, opts) do
-      send(opts[:pid], {:layer, :direct_upload, direct_upload.filename})
+      send(opts[:pid], {:layer, :direct_upload, direct_upload.draft.filename})
+
+      draft = %{
+        direct_upload.draft
+        | filename: "layered-#{direct_upload.draft.filename}"
+      }
 
       {:ok,
        direct_upload
        |> AshStorage.BlobIO.Layer.put_metadata(layer_id(opts), %{"policy" => "adjust-filename"})
-       |> Map.put(:filename, "layered-#{direct_upload.filename}")}
+       |> Map.put(:draft, draft)}
     end
   end
 

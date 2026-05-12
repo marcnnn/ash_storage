@@ -10,8 +10,8 @@ defmodule AshStorage.BlobIO.Reader do
 
   alias AshStorage.BlobIO.BlobContext
   alias AshStorage.BlobIO.Layers
+  alias AshStorage.BlobIO.Operation.ServiceState
   alias AshStorage.BlobIO.Support
-  alias AshStorage.Service
 
   defmodule Operation do
     @moduledoc """
@@ -26,12 +26,10 @@ defmodule AshStorage.BlobIO.Reader do
       :blob,
       :key,
       :data,
-      :service_mod,
-      :service_ctx,
+      :service,
       layer_metadata: [],
       layers: [],
-      call_opts: [],
-      service_opts: []
+      call_opts: []
     ]
 
     @typedoc "Mutable operation payload for logical blob reads."
@@ -40,12 +38,10 @@ defmodule AshStorage.BlobIO.Reader do
             blob: struct() | nil,
             key: String.t(),
             data: binary() | nil,
-            service_mod: module(),
-            service_ctx: Service.Context.t(),
+            service: ServiceState.t(),
             layer_metadata: [map()],
             layers: [AshStorage.BlobIO.Layer.spec()],
-            call_opts: keyword(),
-            service_opts: keyword()
+            call_opts: keyword()
           }
   end
 
@@ -68,14 +64,13 @@ defmodule AshStorage.BlobIO.Reader do
           blob: blob,
           key: blob.key,
           call_opts: opts,
-          service_mod: blob.service_name,
-          service_opts: service_opts,
+          service: ServiceState.new(blob.service_name, service_opts),
           layer_metadata: layer_metadata,
           layers: layers
         }
         |> Support.put_service_context()
 
-      with {:ok, data} <- operation.service_mod.download(operation.key, operation.service_ctx),
+      with {:ok, data} <- operation.service.mod.download(operation.key, operation.service.context),
            {:ok, operation} <- Layers.run(:read, %{operation | data: data}) do
         {:ok, operation.data}
       end
@@ -95,13 +90,12 @@ defmodule AshStorage.BlobIO.Reader do
         blob_context: bctx,
         key: key,
         call_opts: opts,
-        service_mod: service_mod,
-        service_opts: service_opts,
+        service: ServiceState.new(service_mod, service_opts),
         layers: Support.layers_for(bctx, opts)
       }
       |> Support.put_service_context()
 
-    with {:ok, data} <- operation.service_mod.download(operation.key, operation.service_ctx),
+    with {:ok, data} <- operation.service.mod.download(operation.key, operation.service.context),
          {:ok, operation} <- Layers.run(:read, %{operation | data: data}) do
       {:ok, operation.data}
     end

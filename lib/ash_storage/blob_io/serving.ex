@@ -16,8 +16,8 @@ defmodule AshStorage.BlobIO.Serving do
 
   alias AshStorage.BlobIO.BlobContext
   alias AshStorage.BlobIO.Layers
+  alias AshStorage.BlobIO.Operation.ServiceState
   alias AshStorage.BlobIO.Support
-  alias AshStorage.Service
   alias AshStorage.Token
 
   @proxy_url_opts [:expires_in, :disposition, :filename]
@@ -26,22 +26,20 @@ defmodule AshStorage.BlobIO.Serving do
     @moduledoc """
     Phase-local state passed through serving layers.
 
-    Layers may adjust `key`, `opts`, `service_opts`, or set `strategy`
-    directly. `service_ctx` is rebuilt after layers run so storage services see
-    the final service options.
+    Layers may adjust `key`, `call_opts`, `service.opts`, or set `strategy`
+    directly. `service.context` is rebuilt after layers run so storage services
+    see the final service options.
     """
 
     defstruct [
       :blob_context,
       :blob,
       :key,
-      :service_mod,
-      :service_ctx,
+      :service,
       :strategy,
       layer_metadata: [],
       layers: [],
-      call_opts: [],
-      service_opts: []
+      call_opts: []
     ]
 
     @typedoc "Mutable operation payload for serving-strategy selection."
@@ -49,13 +47,11 @@ defmodule AshStorage.BlobIO.Serving do
             blob_context: BlobContext.t(),
             blob: struct(),
             key: String.t(),
-            service_mod: module() | nil,
-            service_ctx: Service.Context.t() | nil,
+            service: ServiceState.t(),
             strategy: term(),
             layer_metadata: [map()],
             layers: [AshStorage.BlobIO.Layer.spec()],
-            call_opts: keyword(),
-            service_opts: keyword()
+            call_opts: keyword()
           }
   end
 
@@ -79,8 +75,7 @@ defmodule AshStorage.BlobIO.Serving do
         blob: blob,
         key: blob.key,
         call_opts: opts,
-        service_mod: service_mod,
-        service_opts: service_opts,
+        service: ServiceState.new(service_mod, service_opts),
         layer_metadata: layer_metadata,
         layers: Support.layers_for(bctx, opts)
       }
@@ -129,10 +124,10 @@ defmodule AshStorage.BlobIO.Serving do
 
   # Adapter-backed URLs require a resolved service. Missing service config is
   # not an operational failure in the serving phase; it means no URL.
-  defp service_url_strategy(%Operation{service_mod: nil}), do: :not_servable
+  defp service_url_strategy(%Operation{service: %ServiceState{mod: nil}}), do: :not_servable
 
   defp service_url_strategy(%Operation{} = operation) do
-    {:service_url, operation.service_mod.url(operation.key, operation.service_ctx)}
+    {:service_url, operation.service.mod.url(operation.key, operation.service.context)}
   end
 
   # Proxy URLs are pure app URLs. They can be used even when the underlying
@@ -152,7 +147,8 @@ defmodule AshStorage.BlobIO.Serving do
     end
   end
 
-  defp maybe_put_service_context(%Operation{service_mod: nil} = operation), do: operation
+  defp maybe_put_service_context(%Operation{service: %ServiceState{mod: nil}} = operation),
+    do: operation
 
   defp maybe_put_service_context(%Operation{} = operation),
     do: Support.put_service_context(operation)
