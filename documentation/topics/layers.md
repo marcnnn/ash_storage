@@ -80,6 +80,18 @@ Writes run layers in configured order. Reads use the persisted metadata to
 select the layers that actually touched the blob, then run those layers in
 reverse order so the logical bytes are reconstructed.
 
+Think of the layer stack as wrapping bytes on write and unwrapping them on
+read:
+
+```text
+write: logical bytes -> layer A -> layer B -> stored service bytes
+read:  stored service bytes -> layer B -> layer A -> logical bytes
+```
+
+The last write layer is closest to the bytes stored by the service. The first
+configured layer is the outermost logical concern once bytes have been read
+back.
+
 For example, a write stack of:
 
 ```elixir
@@ -89,13 +101,29 @@ For example, a write stack of:
 ]
 ```
 
-stores metadata for the layers that participated in the write. A later read
-matches those ids against current runtime configuration and runs the read
-callbacks from the innermost stored representation back to logical bytes.
+first lets `NamespaceLayer` adjust the write, then encrypts the result before
+upload. A later read matches those ids against current runtime configuration,
+decrypts first, then runs `NamespaceLayer.read/2` to reconstruct logical bytes.
 
 If persisted metadata names a layer id that is not configured at read time,
 BlobIO returns a structured missing-layer error rather than silently reading
 raw service bytes.
+
+## Write finalization
+
+The write phase has an optional post-create hook. A layer can store
+runtime-only state while transforming a write, then implement
+`write_finalized/2` to observe the completed write after the service upload and
+blob row creation.
+
+Write finalization follows configured write order. It is not part of read
+unwrapping; it is a post-create lifecycle hook for write-side side effects.
+
+Use this for work that needs the created blob id but should still live inside
+the logical BlobIO path, such as an encryption key manager creating external
+envelope or grant rows. The finalization state is not persisted in blob
+metadata and may contain sensitive material, so layers should keep it narrow
+and avoid logging it.
 
 ## Serving
 

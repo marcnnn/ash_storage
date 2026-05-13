@@ -216,6 +216,60 @@ defmodule AshStorage.BlobIOTest do
     end
   end
 
+  defmodule FinalizingKeyManager do
+    @behaviour AshStorage.BlobIO.Encryption.KeyManager
+
+    @impl true
+    def wrap_dek(dek, write, opts) do
+      send(opts[:pid], {:finalizing_key_manager, :wrap_dek, write.blob, byte_size(dek)})
+
+      {:ok,
+       %{
+         "format" => "external",
+         "mode" => "key_grants",
+         "subject_kind" => "blob_id"
+       }, %{dek: dek, marker: opts[:marker]}}
+    end
+
+    @impl true
+    def unwrap_dek(_wrapped_dek, _read, _opts), do: {:error, :not_available_in_test}
+
+    @impl true
+    def finalize_wrapped_dek(wrapped_dek, operation, opts) do
+      send(
+        opts[:pid],
+        {:finalizing_key_manager, :finalize_wrapped_dek,
+         %{
+           wrapped_dek: wrapped_dek,
+           layer_id: operation.layer_id,
+           blob_id: operation.blob.id,
+           blob_context_blob_id: operation.blob_context.blob.id,
+           blob_key: operation.blob.key,
+           draft_key: operation.draft.key,
+           service_mod: operation.service.mod,
+           metadata_wrapped_dek: operation.metadata["wrapped_dek"],
+           handoff_marker: operation.handoff.marker,
+           handoff_dek_size: byte_size(operation.handoff.dek)
+         }}
+      )
+
+      :ok
+    end
+  end
+
+  defmodule HandoffWithoutFinalizeKeyManager do
+    @behaviour AshStorage.BlobIO.Encryption.KeyManager
+
+    @impl true
+    def wrap_dek(dek, _write, opts) do
+      send(opts[:pid], {:handoff_without_finalize_key_manager, :wrap_dek})
+      {:ok, %{"format" => "external"}, dek}
+    end
+
+    @impl true
+    def unwrap_dek(_wrapped_dek, _read, _opts), do: {:error, :not_available_in_test}
+  end
+
   setup do
     Service.Test.reset!()
     :ok
@@ -543,6 +597,94 @@ defmodule AshStorage.BlobIOTest do
 
     assert {:ok, "generic key management"} = BlobIO.read(blob, read_bctx, layers: layers)
     assert_receive {:key_manager, :unwrap_dek, :download}
+  end
+
+  test "encryption layer finalizes wrapped DEK metadata after blob creation" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    layers = [
+      {EncryptionLayer,
+       key_manager: {FinalizingKeyManager, pid: self(), marker: :initial_grant},
+       layer_id: "external-envelope"}
+    ]
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:ok, blob} =
+             BlobIO.write("external envelope", bctx,
+               filename: "external-envelope.txt",
+               layers: layers
+             )
+
+    assert_receive {:finalizing_key_manager, :wrap_dek, nil, 32}
+
+    assert_receive {:finalizing_key_manager, :finalize_wrapped_dek,
+                    %{
+                      wrapped_dek: %{
+                        "format" => "external",
+                        "mode" => "key_grants",
+                        "subject_kind" => "blob_id"
+                      },
+                      layer_id: "external-envelope",
+                      blob_id: blob_id,
+                      blob_context_blob_id: blob_context_blob_id,
+                      blob_key: blob_key,
+                      draft_key: draft_key,
+                      service_mod: Service.Test,
+                      metadata_wrapped_dek: %{"format" => "external"},
+                      handoff_marker: :initial_grant,
+                      handoff_dek_size: 32
+                    }}
+
+    assert blob_id == blob.id
+    assert blob_context_blob_id == blob.id
+    assert blob_key == blob.key
+    assert draft_key == blob.key
+
+    assert [
+             %{
+               "layer_id" => "external-envelope",
+               "metadata" => %{
+                 "format" => "aes-256-gcm",
+                 "wrapped_dek" => %{
+                   "format" => "external",
+                   "mode" => "key_grants",
+                   "subject_kind" => "blob_id"
+                 }
+               }
+             }
+           ] = layer_metadata(blob.metadata)
+  end
+
+  test "encryption layer rejects handoff returns without a finalization callback" do
+    {:ok, attachment} = Info.attachment(Post, :cover_image)
+
+    layers = [
+      {EncryptionLayer,
+       key_manager: {HandoffWithoutFinalizeKeyManager, pid: self()}, layer_id: "missing-finalize"}
+    ]
+
+    bctx =
+      BlobIO.BlobContext.new(
+        resource: Post,
+        attachment: attachment,
+        operation: :attach
+      )
+
+    assert {:error,
+            {:invalid_encryption_key_manager, HandoffWithoutFinalizeKeyManager,
+             :finalize_wrapped_dek}} =
+             BlobIO.write("missing finalization", bctx,
+               filename: "missing-finalization.txt",
+               layers: layers
+             )
+
+    assert_receive {:handoff_without_finalize_key_manager, :wrap_dek}
   end
 
   test "encryption rewrap updates wrapped DEK metadata without rewriting bytes" do

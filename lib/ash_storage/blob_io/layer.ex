@@ -5,7 +5,12 @@ defmodule AshStorage.BlobIO.Layer do
   Layers are part of the logical BlobIO path. They may transform bytes, affect
   serving policy, or reject/adjust direct-upload preparation. A layer may be
   configured on the storage DSL, on an attachment, or passed explicitly to raw
-  handoff calls with `:layers`.
+  handoff calls with `:layers`. Layers that need the created blob row can store
+  runtime-only state during `write/2` and observe it in `write_finalized/2`.
+
+  Layer stacks wrap and unwrap like an onion: writes call `write/2` in
+  configured order, reads call `read/2` in reverse persisted order, and
+  `write_finalized/2` runs after blob creation in configured write order.
 
   Durable blob metadata stores layer ids, versions, and layer metadata.
   Encrypted key material can be layer metadata, but runtime modules, key-manager
@@ -18,6 +23,7 @@ defmodule AshStorage.BlobIO.Layer do
   """
 
   alias AshStorage.BlobIO.DirectUploads
+  alias AshStorage.BlobIO.Operation.LayerFinalization
   alias AshStorage.BlobIO.Reader
   alias AshStorage.BlobIO.Serving
   alias AshStorage.BlobIO.Writer
@@ -36,6 +42,9 @@ defmodule AshStorage.BlobIO.Layer do
   @doc "Transform logical write bytes or metadata before service upload."
   @callback write(Writer.Operation.t(), keyword()) :: result(Writer.Operation.t())
 
+  @doc "Observe a completed write after the service upload and blob row creation."
+  @callback write_finalized(Writer.Operation.t(), keyword()) :: result(Writer.Operation.t())
+
   @doc "Transform raw stored bytes back into logical bytes after service download."
   @callback read(Reader.Operation.t(), keyword()) :: result(Reader.Operation.t())
 
@@ -46,7 +55,7 @@ defmodule AshStorage.BlobIO.Layer do
   @callback direct_upload(DirectUploads.Operation.t(), keyword()) ::
               result(DirectUploads.Operation.t())
 
-  @optional_callbacks write: 2, read: 2, serving: 2, direct_upload: 2
+  @optional_callbacks write: 2, write_finalized: 2, read: 2, serving: 2, direct_upload: 2
 
   @doc "Return the durable layer id for a configured layer spec."
   def layer_id(module) when is_atom(module), do: layer_id({module, []})
@@ -77,12 +86,34 @@ defmodule AshStorage.BlobIO.Layer do
     %{context | layer_metadata: List.insert_at(context.layer_metadata, -1, entry)}
   end
 
+  @doc """
+  Append runtime-only state for a layer's `write_finalized/2` callback.
+
+  This state is carried in memory between write preparation and blob creation.
+  It is never persisted in blob metadata.
+  """
+  def put_write_finalization(%Writer.Operation{} = write, layer_id, state) do
+    entry = %LayerFinalization{layer_id: to_string(layer_id), state: state}
+
+    %{write | write_finalizations: List.insert_at(write.write_finalizations, -1, entry)}
+  end
+
   @doc "Fetch persisted metadata entries for a layer id."
   def metadata(%{layer_metadata: entries}, layer_id) do
     layer_id = to_string(layer_id)
 
     Enum.filter(entries || [], fn
       %{"layer_id" => ^layer_id} -> true
+      _entry -> false
+    end)
+  end
+
+  @doc "Fetch runtime-only write finalization entries for a layer id."
+  def write_finalizations(%Writer.Operation{write_finalizations: entries}, layer_id) do
+    layer_id = to_string(layer_id)
+
+    Enum.filter(entries || [], fn
+      %LayerFinalization{layer_id: ^layer_id} -> true
       _entry -> false
     end)
   end

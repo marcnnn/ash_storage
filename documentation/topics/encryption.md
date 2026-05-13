@@ -106,6 +106,54 @@ Applications can inspect `operation.blob_context.resource`,
 `operation.blob_context.tenant`, or other context when deciding how to wrap or
 unwrap the DEK.
 
+The value stored under `"wrapped_dek"` is key-manager metadata. For simple key
+managers it may be a self-contained encrypted DEK. For external-envelope key
+managers it may instead be a descriptor that tells the key manager how to find
+grant rows or another envelope resource. Runtime modules, credentials, and raw
+key material should stay out of persisted blob metadata.
+
+### Post-write finalization
+
+Most key managers can return all durable envelope metadata from `wrap_dek/3`.
+External-envelope managers sometimes need the blob row first, for example when
+grant rows are keyed by blob id. In that case `wrap_dek/3` can return an
+opaque handoff:
+
+```elixir
+@impl true
+def wrap_dek(dek, write, opts) do
+  {:ok,
+   %{
+     "format" => "my_app_envelope",
+     "mode" => "key_grants",
+     "subject_kind" => "blob_id"
+   }, %{dek: dek, initial_actor: write.blob_context.actor}}
+end
+```
+
+If a handoff is returned, the key manager must also implement
+`finalize_wrapped_dek/3`:
+
+```elixir
+@impl true
+def finalize_wrapped_dek(wrapped_dek, operation, opts) do
+  MyApp.KeyGrants.create_initial_grant(
+    blob: operation.blob,
+    actor: operation.blob_context.actor,
+    envelope: wrapped_dek,
+    handoff: operation.handoff,
+    opts: opts
+  )
+end
+```
+
+The handoff is runtime-only. BlobIO carries it from `wrap_dek/3` to
+`finalize_wrapped_dek/3` after service upload and blob creation, but it is not
+persisted in blob metadata and should not be logged. If finalization fails, the
+write returns that error after the service object and blob row have already
+been created, so applications that use external envelopes should consider
+cleanup and retry behavior.
+
 ## Rewrapping envelope metadata
 
 Some key-policy changes should not rewrite blob bytes. Key rotation and
@@ -169,7 +217,11 @@ end
 
 If `rewrap_dek/3` is not implemented, AshStorage falls back to
 `unwrap_dek/3` followed by `wrap_dek/3` using the same DEK and the newly
-configured key-manager options.
+configured key-manager options. This fallback only works for key managers that
+can return complete wrapped-DEK metadata immediately. Key managers whose
+`wrap_dek/3` requires post-write finalization should implement `rewrap_dek/3`
+directly for external-envelope side effects, and may return unchanged
+descriptor metadata when the durable blob metadata does not need to change.
 
 ## Serving encrypted blobs
 

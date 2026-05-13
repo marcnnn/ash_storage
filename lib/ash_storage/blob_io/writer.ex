@@ -5,7 +5,9 @@ defmodule AshStorage.BlobIO.Writer do
   The writer accepts logical bytes or file-like inputs, runs write layers, sends
   the resulting bytes to the storage service, and creates the blob resource row.
   Layer metadata emitted during the write is stored on the blob so reads can
-  reconstruct the required layer chain later.
+  reconstruct the required layer chain later. Layers that need the created blob
+  can carry runtime-only state in `write_finalizations` and observe the
+  post-create `write_finalized/2` phase.
   """
 
   alias AshStorage.BlobIO.BlobContext
@@ -20,7 +22,8 @@ defmodule AshStorage.BlobIO.Writer do
 
     `data` starts as logical bytes and may be transformed before upload.
     `draft` carries the blob row attributes that layers can adjust before the
-    record is created.
+    record is created. `write_finalizations` carries ephemeral layer state to
+    post-create callbacks and is never persisted.
     """
 
     defstruct [
@@ -33,6 +36,7 @@ defmodule AshStorage.BlobIO.Writer do
       action: :create,
       ash_opts: [],
       layer_metadata: [],
+      write_finalizations: [],
       layers: [],
       call_opts: []
     ]
@@ -48,6 +52,7 @@ defmodule AshStorage.BlobIO.Writer do
             action: atom(),
             ash_opts: keyword(),
             layer_metadata: [map()],
+            write_finalizations: [AshStorage.BlobIO.Operation.LayerFinalization.t()],
             layers: [AshStorage.BlobIO.Layer.spec()],
             call_opts: keyword()
           }
@@ -104,11 +109,16 @@ defmodule AshStorage.BlobIO.Writer do
           |> Map.merge(operation.draft.attrs)
           |> Map.merge(service_attrs)
 
-        Ash.create(
-          blob_resource,
-          blob_attrs,
-          Keyword.merge(operation.ash_opts, action: operation.action)
-        )
+        with {:ok, blob} <-
+               Ash.create(
+                 blob_resource,
+                 blob_attrs,
+                 Keyword.merge(operation.ash_opts, action: operation.action)
+               ),
+             operation = put_blob(operation, blob),
+             {:ok, operation} <- Layers.run(:write_finalized, operation) do
+          {:ok, operation.blob}
+        end
       end
     end
   end
@@ -121,5 +131,12 @@ defmodule AshStorage.BlobIO.Writer do
     }
 
     %{operation | draft: draft}
+  end
+
+  defp put_blob(%Operation{} = operation, blob) do
+    operation
+    |> Map.put(:blob, blob)
+    |> Map.put(:blob_context, BlobContext.put_blob(operation.blob_context, blob))
+    |> Support.put_service_context()
   end
 end

@@ -69,4 +69,22 @@ defmodule AshStorage.BlobIO.Operation do
       }
     end
   end
+
+  defmodule LayerFinalization do
+    @moduledoc """
+    Ephemeral layer state carried from write preparation to post-create hooks.
+
+    Layers can store runtime-only state here while preparing a write, then read
+    it from their `write_finalized/2` callback after the blob row exists. The
+    state is not persisted in blob metadata and may contain sensitive material,
+    so it should not be logged or exposed.
+    """
+
+    defstruct [:layer_id, :state]
+
+    @type t :: %__MODULE__{
+            layer_id: String.t(),
+            state: term()
+          }
+  end
 end

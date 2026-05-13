@@ -6,6 +6,11 @@ defmodule AshStorage.BlobIO.Layers do
   layer ids and layer metadata. This module connects those two worlds by
   normalizing specs, ordering reads from persisted metadata, and invoking the
   phase callback when a layer implements it.
+
+  Writes run layers in configured order. Reads run matched persisted layers in
+  reverse order, so layer stacks wrap bytes on write and unwrap them on read.
+  Write finalization is a post-create write-side phase and runs in configured
+  order.
   """
 
   alias AshStorage.BlobIO.Layer

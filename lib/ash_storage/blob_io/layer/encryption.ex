@@ -5,12 +5,15 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
   This layer owns the blob encryption mechanics: it generates a random data
   encryption key (DEK), encrypts logical bytes with AES-256-GCM before upload,
   persists AEAD metadata on the blob, and decrypts raw service bytes back into
-  logical bytes after download.
+  logical bytes after download. In a stack with multiple layers, encryption
+  follows normal layer ordering: it wraps whatever earlier write layers
+  produced, and it unwraps before those layers run on read.
 
   Key management is delegated to a configured key manager. The key manager wraps
-  the generated DEK into durable metadata on write and unwraps that metadata on
-  read. This lets applications share the same BlobIO encryption mechanics while
-  choosing different key-management policies.
+  the generated DEK into durable metadata on write, or into a descriptor for an
+  external envelope, and unwraps that metadata on read. This lets applications
+  share the same BlobIO encryption mechanics while choosing different
+  key-management policies.
 
       storage do
         service {AshStorage.Service.S3, bucket: "private-blobs"}
@@ -45,6 +48,7 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
 
   alias AshStorage.BlobIO.DirectUploads
   alias AshStorage.BlobIO.Encryption.RewrapOperation
+  alias AshStorage.BlobIO.Encryption.WriteFinalization
   alias AshStorage.BlobIO.Layer
   alias AshStorage.BlobIO.Operation.{BlobDraft, ServiceState}
   alias AshStorage.BlobIO.Reader
@@ -72,12 +76,36 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
     {encrypted_data, tag} = encrypt_data(write.data, dek, iv)
 
     with {:ok, key_manager, key_manager_opts} <- fetch_key_manager(opts),
-         {:ok, wrapped_dek} <- wrap_dek(key_manager, dek, write, key_manager_opts) do
+         {:ok, wrapped_dek, finalization} <- wrap_dek(key_manager, dek, write, key_manager_opts) do
+      metadata = metadata(opts, iv, tag, wrapped_dek)
+
       {:ok,
        write
-       |> Layer.put_metadata(layer_id(opts), metadata(opts, iv, tag, wrapped_dek))
+       |> Layer.put_metadata(layer_id(opts), metadata)
+       |> maybe_put_write_finalization(
+         opts,
+         key_manager,
+         key_manager_opts,
+         metadata,
+         wrapped_dek,
+         finalization
+       )
        |> Map.put(:data, encrypted_data)}
     end
+  end
+
+  @impl true
+  def write_finalized(%Writer.Operation{} = write, opts) do
+    layer_id = layer_id(opts)
+
+    write
+    |> Layer.write_finalizations(layer_id)
+    |> Enum.reduce_while({:ok, write}, fn finalization, {:ok, write} ->
+      case finalize_write(finalization, write, layer_id) do
+        :ok -> {:cont, {:ok, write}}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
   end
 
   @impl true
@@ -202,9 +230,63 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
     end
   end
 
+  defp maybe_put_write_finalization(
+         write,
+         _opts,
+         _key_manager,
+         _key_manager_opts,
+         _metadata,
+         _wrapped_dek,
+         :none
+       ) do
+    write
+  end
+
+  defp maybe_put_write_finalization(
+         write,
+         opts,
+         key_manager,
+         key_manager_opts,
+         metadata,
+         wrapped_dek,
+         {:handoff, handoff}
+       ) do
+    state = %{
+      key_manager: key_manager,
+      key_manager_opts: key_manager_opts,
+      metadata: metadata,
+      wrapped_dek: wrapped_dek,
+      handoff: handoff
+    }
+
+    Layer.put_write_finalization(write, layer_id(opts), state)
+  end
+
+  defp finalize_write(
+         %{state: %{key_manager: key_manager, key_manager_opts: key_manager_opts} = state},
+         %Writer.Operation{} = write,
+         layer_id
+       ) do
+    operation = %WriteFinalization{
+      blob_context: write.blob_context,
+      blob: write.blob,
+      layer_id: layer_id,
+      metadata: state.metadata,
+      handoff: state.handoff,
+      draft: write.draft,
+      service: write.service,
+      layer_metadata: write.layer_metadata,
+      call_opts: write.call_opts
+    }
+
+    finalize_wrapped_dek(key_manager, state.wrapped_dek, operation, key_manager_opts)
+  end
+
+  defp finalize_write(_finalization, _write, _layer_id), do: :ok
+
   defp wrap_dek(key_manager, dek, %Writer.Operation{} = write, opts) do
     if Code.ensure_loaded?(key_manager) and function_exported?(key_manager, :wrap_dek, 3) do
-      normalize_wrapped_dek(key_manager.wrap_dek(dek, write, opts), key_manager)
+      normalize_wrap_dek(key_manager.wrap_dek(dek, write, opts), key_manager)
     else
       {:error, {:invalid_encryption_key_manager, key_manager, :wrap_dek}}
     end
@@ -225,13 +307,32 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
 
   defp rewrap_dek(key_manager, wrapped_dek, %RewrapOperation{} = operation, opts) do
     if Code.ensure_loaded?(key_manager) and function_exported?(key_manager, :rewrap_dek, 3) do
-      normalize_wrapped_dek(key_manager.rewrap_dek(wrapped_dek, operation, opts), key_manager)
+      normalize_wrapped_dek(
+        key_manager.rewrap_dek(wrapped_dek, operation, opts),
+        key_manager,
+        :rewrap_dek
+      )
     else
       fallback_rewrap_dek(key_manager, wrapped_dek, operation, opts)
     end
   rescue
     exception ->
       {:error, {:encryption_key_manager_exception, key_manager, :rewrap_dek, exception}}
+  end
+
+  defp finalize_wrapped_dek(key_manager, wrapped_dek, %WriteFinalization{} = operation, opts) do
+    if Code.ensure_loaded?(key_manager) and
+         function_exported?(key_manager, :finalize_wrapped_dek, 3) do
+      normalize_finalized_dek(
+        key_manager.finalize_wrapped_dek(wrapped_dek, operation, opts),
+        key_manager
+      )
+    else
+      {:error, {:invalid_encryption_key_manager, key_manager, :finalize_wrapped_dek}}
+    end
+  rescue
+    exception ->
+      {:error, {:encryption_key_manager_exception, key_manager, :finalize_wrapped_dek, exception}}
   end
 
   defp fallback_rewrap_dek(key_manager, wrapped_dek, %RewrapOperation{} = operation, opts) do
@@ -253,8 +354,15 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
       call_opts: operation.call_opts
     }
 
-    with {:ok, dek} <- unwrap_dek(key_manager, wrapped_dek, read, opts) do
-      wrap_dek(key_manager, dek, write, opts)
+    with {:ok, dek} <- unwrap_dek(key_manager, wrapped_dek, read, opts),
+         {:ok, wrapped_dek, finalization} <- wrap_dek(key_manager, dek, write, opts) do
+      case finalization do
+        :none ->
+          {:ok, wrapped_dek}
+
+        {:handoff, _handoff} ->
+          {:error, {:encryption_key_manager_rewrap_requires_finalize, key_manager}}
+      end
     end
   end
 
@@ -269,14 +377,29 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
     }
   end
 
-  defp normalize_wrapped_dek({:ok, wrapped_dek}, _key_manager) when is_map(wrapped_dek) do
+  defp normalize_wrap_dek({:ok, wrapped_dek}, _key_manager) when is_map(wrapped_dek) do
+    {:ok, wrapped_dek, :none}
+  end
+
+  defp normalize_wrap_dek({:ok, wrapped_dek, handoff}, _key_manager) when is_map(wrapped_dek) do
+    {:ok, wrapped_dek, {:handoff, handoff}}
+  end
+
+  defp normalize_wrap_dek({:error, _reason} = error, _key_manager), do: error
+
+  defp normalize_wrap_dek(other, key_manager) do
+    {:error, {:invalid_encryption_key_manager_return, key_manager, :wrap_dek, other}}
+  end
+
+  defp normalize_wrapped_dek({:ok, wrapped_dek}, _key_manager, _callback)
+       when is_map(wrapped_dek) do
     {:ok, wrapped_dek}
   end
 
-  defp normalize_wrapped_dek({:error, _reason} = error, _key_manager), do: error
+  defp normalize_wrapped_dek({:error, _reason} = error, _key_manager, _callback), do: error
 
-  defp normalize_wrapped_dek(other, key_manager) do
-    {:error, {:invalid_encryption_key_manager_return, key_manager, :wrap_dek, other}}
+  defp normalize_wrapped_dek(other, key_manager, callback) do
+    {:error, {:invalid_encryption_key_manager_return, key_manager, callback, other}}
   end
 
   defp normalize_unwrapped_dek({:ok, dek}, _key_manager) when is_binary(dek), do: {:ok, dek}
@@ -284,6 +407,13 @@ defmodule AshStorage.BlobIO.Layer.Encryption do
 
   defp normalize_unwrapped_dek(other, key_manager) do
     {:error, {:invalid_encryption_key_manager_return, key_manager, :unwrap_dek, other}}
+  end
+
+  defp normalize_finalized_dek(:ok, _key_manager), do: :ok
+  defp normalize_finalized_dek({:error, _reason} = error, _key_manager), do: error
+
+  defp normalize_finalized_dek(other, key_manager) do
+    {:error, {:invalid_encryption_key_manager_return, key_manager, :finalize_wrapped_dek, other}}
   end
 
   defp ensure_metadata_map(metadata) when is_map(metadata), do: metadata
