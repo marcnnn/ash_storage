@@ -9,7 +9,13 @@ defmodule AshStorage.BlobResource.Changes.RunPendingVariants do
   use Ash.Resource.Change
 
   @impl true
-  def change(changeset, _opts, _context) do
+  def change(changeset, _opts, context) do
+    # Usually `nil` — this action is driven by an AshOban trigger, which has no
+    # user in scope. Threaded anyway so a manual `Ash.update(blob,
+    # action: :run_pending_variants, actor: ...)` authorizes as that actor, and
+    # so BlobIO layers see an explicit `actor: nil` rather than an omission.
+    generate_opts = Keyword.take(Ash.Context.to_opts(context), [:actor, :tenant])
+
     Ash.Changeset.after_action(changeset, fn _changeset, blob ->
       pending_variants = blob.metadata["__pending_variants__"] || %{}
 
@@ -38,7 +44,8 @@ defmodule AshStorage.BlobResource.Changes.RunPendingVariants do
                  blob,
                  variant_def,
                  resource_module,
-                 attachment_def
+                 attachment_def,
+                 generate_opts
                ) do
             {:ok, _variant_blob} -> "complete"
             {:error, :not_accepted} -> "skipped"

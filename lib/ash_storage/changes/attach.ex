@@ -48,7 +48,7 @@ defmodule AshStorage.Changes.Attach do
                  maybe_replace_existing(record, attachment_def, service_mod, ctx, context_opts),
                {:ok, attachment} <-
                  create_attachment(record, attachment_def, blob, context_opts),
-               :ok <- run_eager_variants(blob, attachment_def, resource),
+               :ok <- run_eager_variants(blob, attachment_def, resource, context_opts),
                {:ok, blob} <- store_oban_variants(blob, attachment_def, resource) do
             if attach_context[:has_oban_analyzers?] do
               AshOban.run_trigger(blob, :run_pending_analyzers, tenant: changeset.tenant)
@@ -242,13 +242,21 @@ defmodule AshStorage.Changes.Attach do
 
   # -- Variant helpers --
 
-  defp run_eager_variants(blob, attachment_def, resource) do
+  defp run_eager_variants(blob, attachment_def, resource, context_opts) do
     eager_variants =
       (attachment_def.variants || [])
       |> Enum.filter(&(&1.generate == :eager))
 
+    generate_opts = Keyword.take(context_opts, [:actor, :tenant])
+
     Enum.reduce_while(eager_variants, :ok, fn variant_def, :ok ->
-      case AshStorage.VariantGenerator.generate(blob, variant_def, resource, attachment_def) do
+      case AshStorage.VariantGenerator.generate(
+             blob,
+             variant_def,
+             resource,
+             attachment_def,
+             generate_opts
+           ) do
         {:ok, _variant_blob} -> {:cont, :ok}
         {:error, :not_accepted} -> {:cont, :ok}
         {:error, error} -> {:halt, {:error, error}}

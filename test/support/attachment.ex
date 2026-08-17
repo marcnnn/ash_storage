@@ -15,6 +15,7 @@ defmodule AshStorage.Test.Attachment do
     belongs_to_resource(:analyzable_post, AshStorage.Test.AnalyzablePost)
     belongs_to_resource(:variant_post, AshStorage.Test.VariantPost)
     belongs_to_resource(:encrypted_variant_post, AshStorage.Test.EncryptedVariantPost)
+    belongs_to_resource(:actor_scoped_variant_post, AshStorage.Test.ActorScopedVariantPost)
   end
 
   attributes do

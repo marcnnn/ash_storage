@@ -28,6 +28,8 @@ defmodule AshStorage.Calculations.VariantUrl do
         variant: variant_name
       )
 
+    generate_opts = [actor: Map.get(context, :actor), tenant: Map.get(context, :tenant)]
+
     {:ok,
      Enum.map(records, fn record ->
        case Map.get(record, attachment_name) do
@@ -39,7 +41,13 @@ defmodule AshStorage.Calculations.VariantUrl do
 
            variant_blob =
              find_variant_blob(source_blob, variant_def) ||
-               generate_variant(source_blob, variant_def, resource, attachment_def)
+               generate_variant(
+                 source_blob,
+                 variant_def,
+                 resource,
+                 attachment_def,
+                 generate_opts
+               )
 
            if variant_blob do
              AshStorage.BlobIO.url(variant_blob, bctx)
@@ -56,8 +64,14 @@ defmodule AshStorage.Calculations.VariantUrl do
     end)
   end
 
-  defp generate_variant(source_blob, variant_def, resource, attachment_def) do
-    case AshStorage.VariantGenerator.generate(source_blob, variant_def, resource, attachment_def) do
+  defp generate_variant(source_blob, variant_def, resource, attachment_def, generate_opts) do
+    case AshStorage.VariantGenerator.generate(
+           source_blob,
+           variant_def,
+           resource,
+           attachment_def,
+           generate_opts
+         ) do
       {:ok, variant_blob} -> variant_blob
       {:error, _} -> nil
     end
